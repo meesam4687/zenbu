@@ -2,7 +2,6 @@ import 'dart:collection';
 import 'dart:convert';
 import 'package:flutter_js/flutter_js.dart';
 import 'package:zenbu/services/mangayomi/eval/javascript/dom_selector.dart';
-import 'package:zenbu/services/mangayomi/eval/javascript/extractors.dart';
 import 'package:zenbu/services/mangayomi/eval/javascript/http.dart';
 import 'package:zenbu/services/mangayomi/eval/javascript/preferences.dart';
 import 'package:zenbu/services/mangayomi/eval/javascript/utils.dart';
@@ -34,7 +33,6 @@ class JsExtensionService implements ExtensionService {
     JsHttpClient(runtime, service: this).init();
     _jsDomSelector = JsDomSelector(runtime)..init();
     JsUtils(runtime).init();
-    JsVideosExtractors(runtime).init();
     JsPreferences(runtime, source).init();
 
     final sourceJson = jsonEncode(source.toMSource().toJson());

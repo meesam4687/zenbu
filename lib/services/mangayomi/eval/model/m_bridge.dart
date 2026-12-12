@@ -12,21 +12,6 @@ import 'package:xpath_selector_html_parser/xpath_selector_html_parser.dart';
 import 'package:zenbu/services/mangayomi/eval/model/document.dart';
 import 'package:zenbu/services/mangayomi/eval/model/m_manga.dart';
 import 'package:zenbu/services/mangayomi/eval/model/m_video.dart';
-import 'package:zenbu/services/mangayomi/extractors/dood_extractor.dart';
-import 'package:zenbu/services/mangayomi/extractors/streamtape_extractor.dart';
-import 'package:zenbu/services/mangayomi/extractors/gogocdn_extractor.dart';
-import 'package:zenbu/services/mangayomi/extractors/voe_extractor.dart';
-import 'package:zenbu/services/mangayomi/extractors/sibnet_extractor.dart';
-import 'package:zenbu/services/mangayomi/extractors/sendvid_extractor.dart';
-import 'package:zenbu/services/mangayomi/extractors/your_upload_extractor.dart';
-import 'package:zenbu/services/mangayomi/extractors/vidbom_extractor.dart';
-import 'package:zenbu/services/mangayomi/extractors/streamlare_extractor.dart';
-import 'package:zenbu/services/mangayomi/extractors/streamwish_extractor.dart';
-import 'package:zenbu/services/mangayomi/extractors/filemoon_extractor.dart';
-import 'package:zenbu/services/mangayomi/extractors/mp4upload_extractor.dart';
-import 'package:zenbu/services/mangayomi/extractors/mytv_extractor.dart';
-import 'package:zenbu/services/mangayomi/extractors/okru_extractor.dart';
-import 'package:zenbu/services/mangayomi/extractors/quarkuc_extractor.dart';
 
 class WordSet {
   final List<String> words;
@@ -583,113 +568,6 @@ class MBridge {
     }
     return Status.unknown;
   }
-
-  static Future<List<Video>> gogoCdnExtractor(String url) =>
-      GogoCdnExtractor().videosFromUrl(url);
-
-  static Future<List<Video>> doodExtractor(String url, String? quality) =>
-      DoodExtractor().videosFromUrl(url, quality: quality);
-
-  static Future<List<Video>> streamWishExtractor(String url, String prefix) =>
-      StreamWishExtractor().videosFromUrl(url, prefix);
-
-  static Future<List<Video>> filemoonExtractor(
-    String url,
-    String prefix,
-    String suffix,
-  ) => FilemoonExtractor().videosFromUrl(url, prefix, suffix);
-
-  static Future<List<Video>> mp4UploadExtractor(
-    String url,
-    String? headers,
-    String prefix,
-    String suffix,
-  ) => Mp4uploadExtractor().videosFromUrl(
-    url,
-    decodeHeaders(headers),
-    prefix: prefix,
-    suffix: suffix,
-  );
-
-  static Future<List<Map<String, String>>> quarkFilesExtractor(
-    List<String> urls,
-    String cookie,
-  ) async {
-    final extractor = QuarkUcExtractor();
-    await extractor.initCloudDrive(cookie, CloudDriveType.quark);
-    return extractor.videoFilesFromUrl(urls);
-  }
-
-  static Future<List<Video>> quarkVideosExtractor(
-    String url,
-    String cookie,
-  ) async {
-    final extractor = QuarkUcExtractor();
-    await extractor.initCloudDrive(cookie, CloudDriveType.quark);
-    return extractor.videosFromUrl(url);
-  }
-
-  static Future<List<Map<String, String>>> ucFilesExtractor(
-    List<String> urls,
-    String cookie,
-  ) async {
-    final extractor = QuarkUcExtractor();
-    await extractor.initCloudDrive(cookie, CloudDriveType.uc);
-    return extractor.videoFilesFromUrl(urls);
-  }
-
-  static Future<List<Video>> ucVideosExtractor(
-    String url,
-    String cookie,
-  ) async {
-    final extractor = QuarkUcExtractor();
-    await extractor.initCloudDrive(cookie, CloudDriveType.uc);
-    return extractor.videosFromUrl(url);
-  }
-
-  static Future<List<Video>> streamTapeExtractor(String url, String? quality) =>
-      StreamTapeExtractor().videosFromUrl(url, quality: quality);
-
-  static Future<List<Video>> sibnetExtractor(String url, String prefix) =>
-      SibnetExtractor().videosFromUrl(url, prefix: prefix);
-
-  static Future<List<Video>> sendVidExtractor(
-    String url,
-    String? headers,
-    String prefix,
-  ) => SendvidExtractor(
-    decodeHeaders(headers),
-  ).videosFromUrl(url, prefix: prefix);
-
-  static Future<List<Video>> myTvExtractor(String url) =>
-      MytvExtractor().videosFromUrl(url);
-
-  static Future<List<Video>> okruExtractor(String url) =>
-      OkruExtractor().videosFromUrl(url);
-
-  static Future<List<Video>> yourUploadExtractor(
-    String url,
-    String? headers,
-    String? name,
-    String prefix,
-  ) => YourUploadExtractor().videosFromUrl(
-    url,
-    decodeHeaders(headers),
-    name: name ?? 'YourUpload',
-    prefix: prefix,
-  );
-
-  static Future<List<Video>> voeExtractor(String url, String? quality) =>
-      VoeExtractor().videosFromUrl(url, quality);
-
-  static Future<List<Video>> vidBomExtractor(String url) =>
-      VidBomExtractor().videosFromUrl(url);
-
-  static Future<List<Video>> streamlareExtractor(
-    String url,
-    String prefix,
-    String suffix,
-  ) => StreamlareExtractor().videosFromUrl(url, prefix: prefix, suffix: suffix);
 
   static Video toVideo(
     String url,
