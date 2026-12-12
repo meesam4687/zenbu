@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:zenbu/components/global/keep_alive_section.dart';
 import 'package:zenbu/l10n/l10n_extension.dart';
 import 'stats_card.dart';
 import 'genre_overview_card.dart';
@@ -225,80 +226,94 @@ class ProfileStatsTab extends StatelessWidget {
 
     final String unit = context.l10n.entries;
 
-    return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 16.0, horizontal: 12.0),
-      child: Column(
-        spacing: 16,
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          StatsCard(
-            title: isAnime
-                ? context.l10n.animeStatistics
-                : context.l10n.mangaStatistics,
-            items: statsItems,
-          ),
-          ProfileListButton(
-            userId: userId,
-            username: username,
-            isAnime: isAnime,
-          ),
-          if (genres.isNotEmpty)
-            GenreOverviewCard(
-              title: context.l10n.genreOverview,
-              genres: genres,
-            ),
-          if (scores.isNotEmpty)
-            BarChart(title: context.l10n.scoreDistribution, data: scores),
-          if (lengths.isNotEmpty)
-            BarChart(
-              title: isAnime
-                  ? context.l10n.episodeDistribution
-                  : context.l10n.chapterDistribution,
-              data: lengths,
-            ),
-          if (formatDist.isNotEmpty)
-            PieChart(title: context.l10n.formatDistribution, data: formatDist),
-          if (statusDist.isNotEmpty)
-            PieChart(title: context.l10n.statusDistribution, data: statusDist),
-          if (countryDist.isNotEmpty)
-            PieChart(
-              title: context.l10n.countryDistribution,
-              data: countryDist,
-            ),
-          if (releaseYearDist.isNotEmpty)
-            LineChart(
-              title: context.l10n.releaseYearDistribution,
-              data: releaseYearDist,
-            ),
-          if (startYearDist.isNotEmpty)
-            LineChart(
-              title: isAnime
-                  ? context.l10n.watchYearDistribution
-                  : context.l10n.readYearDistribution,
-              data: startYearDist,
-            ),
-          if (isAnime && voiceActors.isNotEmpty)
-            HorizontalStaffList(
-              title: context.l10n.mostWatchedVoiceActors,
-              items: voiceActors,
-              unit: unit,
-            ),
-          if (isAnime && studios.isNotEmpty)
-            HorizontalStaffList(
-              title: context.l10n.mostWatchedStudios,
-              items: studios,
-              unit: unit,
-            ),
-          if (staff.isNotEmpty)
-            HorizontalStaffList(
-              title: isAnime
-                  ? context.l10n.mostWatchedStaff
-                  : context.l10n.mostReadStaff,
-              items: staff,
-              unit: unit,
-            ),
-        ],
+    final List<Widget Function()> sectionBuilders = [
+      () => StatsCard(
+        title: isAnime
+            ? context.l10n.animeStatistics
+            : context.l10n.mangaStatistics,
+        items: statsItems,
       ),
+      () => ProfileListButton(
+        userId: userId,
+        username: username,
+        isAnime: isAnime,
+      ),
+      if (genres.isNotEmpty)
+        () => GenreOverviewCard(
+          title: context.l10n.genreOverview,
+          genres: genres,
+        ),
+      if (scores.isNotEmpty)
+        () => BarChart(title: context.l10n.scoreDistribution, data: scores),
+      if (lengths.isNotEmpty)
+        () => BarChart(
+          title: isAnime
+              ? context.l10n.episodeDistribution
+              : context.l10n.chapterDistribution,
+          data: lengths,
+        ),
+      if (formatDist.isNotEmpty)
+        () =>
+            PieChart(title: context.l10n.formatDistribution, data: formatDist),
+      if (statusDist.isNotEmpty)
+        () =>
+            PieChart(title: context.l10n.statusDistribution, data: statusDist),
+      if (countryDist.isNotEmpty)
+        () => PieChart(
+          title: context.l10n.countryDistribution,
+          data: countryDist,
+        ),
+      if (releaseYearDist.isNotEmpty)
+        () => LineChart(
+          title: context.l10n.releaseYearDistribution,
+          data: releaseYearDist,
+        ),
+      if (startYearDist.isNotEmpty)
+        () => LineChart(
+          title: isAnime
+              ? context.l10n.watchYearDistribution
+              : context.l10n.readYearDistribution,
+          data: startYearDist,
+        ),
+      if (isAnime && voiceActors.isNotEmpty)
+        () => HorizontalStaffList(
+          title: context.l10n.mostWatchedVoiceActors,
+          items: voiceActors,
+          unit: unit,
+        ),
+      if (isAnime && studios.isNotEmpty)
+        () => HorizontalStaffList(
+          title: context.l10n.mostWatchedStudios,
+          items: studios,
+          unit: unit,
+        ),
+      if (staff.isNotEmpty)
+        () => HorizontalStaffList(
+          title: isAnime
+              ? context.l10n.mostWatchedStaff
+              : context.l10n.mostReadStaff,
+          items: staff,
+          unit: unit,
+        ),
+    ];
+
+    return ListView.builder(
+      key: PageStorageKey(isAnime ? 'user_anime_stats' : 'user_manga_stats'),
+      physics: const AlwaysScrollableScrollPhysics(),
+      padding: const EdgeInsets.symmetric(vertical: 16.0, horizontal: 12.0),
+      itemCount: sectionBuilders.length,
+      itemBuilder: (context, index) {
+        final child = sectionBuilders[index]();
+        return KeepAliveSection(
+          key: ValueKey('profile_sec_${isAnime}_$index'),
+          child: index == sectionBuilders.length - 1
+              ? child
+              : Padding(
+                  padding: const EdgeInsets.only(bottom: 16.0),
+                  child: child,
+                ),
+        );
+      },
     );
   }
 }

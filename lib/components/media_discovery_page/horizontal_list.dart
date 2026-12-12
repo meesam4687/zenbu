@@ -124,8 +124,15 @@ class HorizontalList extends StatelessWidget {
                       ],
                     ),
                   )
-                : Consumer<StateProvider>(
-                    builder: (context, provider, _) {
+                : Builder(
+                    builder: (context) {
+                      context.select<StateProvider, String>(
+                        (p) => p.titleLanguage,
+                      );
+                      final provider = Provider.of<StateProvider>(
+                        context,
+                        listen: false,
+                      );
                       return ListView.builder(
                         scrollDirection: Axis.horizontal,
                         itemCount: effectiveMediaArray.length,

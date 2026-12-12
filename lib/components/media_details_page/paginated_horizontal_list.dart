@@ -12,6 +12,7 @@ class PaginatedHorizontalList extends StatefulWidget {
     required this.calculateHeight,
     required this.itemBuilder,
     this.topMargin = 10.0,
+    this.listKey,
   });
 
   final String title;
@@ -30,6 +31,7 @@ class PaginatedHorizontalList extends StatefulWidget {
   )
   itemBuilder;
   final double topMargin;
+  final Key? listKey;
 
   @override
   State<PaginatedHorizontalList> createState() =>
@@ -128,6 +130,7 @@ class _PaginatedHorizontalListState extends State<PaginatedHorizontalList> {
             height: listHeight,
             width: double.infinity,
             child: ListView.builder(
+              key: widget.listKey,
               controller: _scrollController,
               scrollDirection: Axis.horizontal,
               itemCount: _items.length + (_isLoading ? 1 : 0),

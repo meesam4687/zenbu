@@ -31,25 +31,27 @@ class CustomImage extends StatelessWidget {
     if (imageUrl.isEmpty) {
       return errorWidget ?? _buildDefaultErrorWidget();
     }
-    return ClipRRect(
-      borderRadius: borderRadius ?? BorderRadius.circular(10),
-      child: CachedNetworkImage(
-        imageUrl: imageUrl,
+    final effectiveBorderRadius = borderRadius ?? BorderRadius.circular(10);
+    final image = CachedNetworkImage(
+      imageUrl: imageUrl,
+      width: width,
+      height: height,
+      fit: fit,
+      memCacheWidth: memCacheWidth,
+      memCacheHeight: memCacheHeight,
+      httpHeaders: headers,
+      placeholder: (context, url) => ShimmerPlaceholder(
         width: width,
         height: height,
-        fit: fit,
-        memCacheWidth: memCacheWidth,
-        memCacheHeight: memCacheHeight,
-        httpHeaders: headers,
-        placeholder: (context, url) => ShimmerPlaceholder(
-          width: width,
-          height: height,
-          borderRadius: borderRadius,
-        ),
-        errorWidget: (context, url, error) =>
-            errorWidget ?? _buildDefaultErrorWidget(),
+        borderRadius: borderRadius,
       ),
+      errorWidget: (context, url, error) =>
+          errorWidget ?? _buildDefaultErrorWidget(),
     );
+    if (effectiveBorderRadius == BorderRadius.zero) {
+      return image;
+    }
+    return ClipRRect(borderRadius: effectiveBorderRadius, child: image);
   }
 
   Widget _buildDefaultErrorWidget() {

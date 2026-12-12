@@ -50,7 +50,7 @@ Future<Map<String, dynamic>> getAnimeData(int id) async {
             name
           }
         }
-        staff {
+        staff(page: 1, perPage: 12) {
           pageInfo {
             hasNextPage
           }
@@ -67,7 +67,7 @@ Future<Map<String, dynamic>> getAnimeData(int id) async {
             }
           }
         }
-        recommendations {
+        recommendations(page: 1, perPage: 12) {
           pageInfo {
             hasNextPage
           }
@@ -133,7 +133,7 @@ Future<Map<String, dynamic>> getAnimeData(int id) async {
               }
           }
         }
-        characters(sort: [ROLE]) {
+        characters(page: 1, perPage: 12, sort: [ROLE]) {
           pageInfo {
             hasNextPage
           }
@@ -212,7 +212,7 @@ Future<Map<String, dynamic>> getMangaData(int id) async {
         source
         genres
         meanScore
-        staff {
+        staff(page: 1, perPage: 12) {
           pageInfo {
             hasNextPage
           }
@@ -229,7 +229,7 @@ Future<Map<String, dynamic>> getMangaData(int id) async {
             }
           }
         }
-        recommendations {
+        recommendations(page: 1, perPage: 12) {
           pageInfo {
             hasNextPage
           }
@@ -286,7 +286,7 @@ Future<Map<String, dynamic>> getMangaData(int id) async {
               }
           }
         }
-        characters(sort: [ROLE]) {
+        characters(page: 1, perPage: 12, sort: [ROLE]) {
           pageInfo {
             hasNextPage
           }
@@ -333,7 +333,7 @@ Future<Map<String, dynamic>> getMediaCharacters(int id, int page) async {
   const String query = '''
     query(\$id: Int, \$page: Int) {
       Media(id: \$id) {
-        characters(page: \$page, sort: [ROLE]) {
+        characters(page: \$page, perPage: 12, sort: [ROLE]) {
           pageInfo {
             hasNextPage
           }
@@ -362,7 +362,7 @@ Future<Map<String, dynamic>> getMediaStaff(int id, int page) async {
   const String query = '''
     query(\$id: Int, \$page: Int) {
       Media(id: \$id) {
-        staff(page: \$page) {
+        staff(page: \$page, perPage: 12) {
           pageInfo {
             hasNextPage
           }
@@ -390,7 +390,7 @@ Future<Map<String, dynamic>> getMediaRecommendations(int id, int page) async {
   const String query = '''
     query(\$id: Int, \$page: Int) {
       Media(id: \$id) {
-        recommendations(page: \$page) {
+        recommendations(page: \$page, perPage: 12) {
           pageInfo {
             hasNextPage
           }

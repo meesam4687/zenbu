@@ -31,6 +31,7 @@ class CharacterHeader extends StatelessWidget {
               width: 186.66,
               imageUrl: characterImage,
               fit: BoxFit.cover,
+              memCacheWidth: 560,
               borderRadius: BorderRadius.circular(18),
             ),
           ),

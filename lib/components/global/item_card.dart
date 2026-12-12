@@ -118,87 +118,86 @@ class _ItemCardState extends State<ItemCard> {
         return GestureDetector(
           onTap: openContainer,
           onLongPress: isMedia ? () => _onLongPress(context) : null,
-          child: Material(
-            child: Ink(
-              height: widget.cardHeight,
-              width: 110.0,
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Card(
-                    margin: widget.margin,
-                    shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(10),
-                    ),
-                    clipBehavior: Clip.antiAlias,
-                    child: Stack(
-                      children: [
-                        CustomImage(
-                          imageUrl: widget.image ?? "",
-                          height: 156,
-                          width: double.infinity,
-                          fit: BoxFit.cover,
-                          borderRadius: BorderRadius.circular(10),
-                          errorWidget: widget.type == 'studio'
-                              ? Container(
-                                  height: 156,
-                                  width: double.infinity,
+          child: SizedBox(
+            height: widget.cardHeight,
+            width: 110.0,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Card(
+                  margin: widget.margin,
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(10),
+                  ),
+                  clipBehavior: Clip.antiAlias,
+                  child: Stack(
+                    children: [
+                      CustomImage(
+                        imageUrl: widget.image ?? "",
+                        height: 156,
+                        width: double.infinity,
+                        fit: BoxFit.cover,
+                        memCacheWidth: 330,
+                        borderRadius: BorderRadius.zero,
+                        errorWidget: widget.type == 'studio'
+                            ? Container(
+                                height: 156,
+                                width: double.infinity,
+                                color: Theme.of(
+                                  context,
+                                ).colorScheme.primaryContainer,
+                                child: Icon(
+                                  Icons.business,
+                                  size: 40,
                                   color: Theme.of(
                                     context,
-                                  ).colorScheme.primaryContainer,
-                                  child: Icon(
-                                    Icons.business,
-                                    size: 40,
-                                    color: Theme.of(
-                                      context,
-                                    ).colorScheme.onPrimaryContainer,
-                                  ),
-                                )
-                              : widget.type == 'user'
-                              ? Container(
-                                  height: 156,
-                                  width: double.infinity,
+                                  ).colorScheme.onPrimaryContainer,
+                                ),
+                              )
+                            : widget.type == 'user'
+                            ? Container(
+                                height: 156,
+                                width: double.infinity,
+                                color: Theme.of(
+                                  context,
+                                ).colorScheme.primaryContainer,
+                                child: Icon(
+                                  Icons.person,
+                                  size: 40,
                                   color: Theme.of(
                                     context,
-                                  ).colorScheme.primaryContainer,
-                                  child: Icon(
-                                    Icons.person,
-                                    size: 40,
-                                    color: Theme.of(
-                                      context,
-                                    ).colorScheme.onPrimaryContainer,
-                                  ),
-                                )
-                              : null,
+                                  ).colorScheme.onPrimaryContainer,
+                                ),
+                              )
+                            : null,
+                      ),
+                      Positioned.fill(
+                        child: Material(
+                          color: Colors.transparent,
+                          child: InkWell(onTap: openContainer),
                         ),
-                        Positioned.fill(
-                          child: Material(
-                            color: Colors.transparent,
-                            child: InkWell(onTap: openContainer),
-                          ),
-                        ),
-                      ],
-                    ),
+                      ),
+                    ],
                   ),
-                  const SizedBox(height: 4),
-                  Text(
-                    widget.title as String,
-                    textAlign: TextAlign.center,
-                    style: const TextStyle(fontWeight: FontWeight.bold),
-                    maxLines: 2,
-                    overflow: TextOverflow.ellipsis,
-                  ),
-                  (widget.state != null)
-                      ? Text(
-                          _formatState(widget.state as String),
-                          textAlign: TextAlign.center,
-                          style: const TextStyle(fontWeight: FontWeight.w200),
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                        )
-                      : Container(),
-                ],
-              ),
+                ),
+                const SizedBox(height: 4),
+                Text(
+                  widget.title as String,
+                  textAlign: TextAlign.center,
+                  style: const TextStyle(fontWeight: FontWeight.bold),
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                ),
+                (widget.state != null)
+                    ? Text(
+                        _formatState(widget.state as String),
+                        textAlign: TextAlign.center,
+                        style: const TextStyle(fontWeight: FontWeight.w200),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      )
+                    : const SizedBox.shrink(),
+              ],
             ),
           ),
         );

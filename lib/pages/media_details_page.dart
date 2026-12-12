@@ -20,8 +20,7 @@ class MediaDetailsPage extends StatefulWidget {
   State<MediaDetailsPage> createState() => _MediaDetailsPageState();
 }
 
-class _MediaDetailsPageState extends State<MediaDetailsPage>
-    with TickerProviderStateMixin {
+class _MediaDetailsPageState extends State<MediaDetailsPage> {
   late Future<Map<String, dynamic>> _mediaData;
 
   @override
@@ -97,13 +96,10 @@ class _MediaDetailsPageState extends State<MediaDetailsPage>
         final bool isTablet = width >= 600;
 
         final Widget aboutPane = _KeepAliveWrapper(
-          child: SingleChildScrollView(
-            key: const PageStorageKey('about'),
-            physics: const AlwaysScrollableScrollPhysics(),
-            child: DetailsPane(
-              mediaId: widget.id as int,
-              isAnime: widget.isAnime,
-            ),
+          child: DetailsPane(
+            mediaId: widget.id as int,
+            isAnime: widget.isAnime,
+            mediaData: Map<String, dynamic>.from(media as Map),
           ),
         );
 

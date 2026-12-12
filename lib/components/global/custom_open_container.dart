@@ -151,8 +151,39 @@ class _CustomOpenContainerRoute<T> extends PageRoute<T> {
   final Color openColor;
   final Color middleColor;
 
+  CurvedAnimation? _curvedAnimation;
+  Animation<double>? _closedOpacityAnimation;
+  Animation<double>? _openOpacityAnimation;
+
+  void _ensureAnimations(Animation<double> animation) {
+    if (_curvedAnimation != null && _curvedAnimation!.parent == animation) {
+      return;
+    }
+    _curvedAnimation?.dispose();
+    final curved = CurvedAnimation(
+      parent: animation,
+      curve: Curves.fastOutSlowIn,
+      reverseCurve: Curves.fastOutSlowIn.flipped,
+    );
+    _curvedAnimation = curved;
+    _closedOpacityAnimation = Tween<double>(
+      begin: 1.0,
+      end: 0.0,
+    ).chain(CurveTween(curve: const Interval(0.0, 0.25))).animate(curved);
+    _openOpacityAnimation = Tween<double>(
+      begin: 0.0,
+      end: 1.0,
+    ).chain(CurveTween(curve: const Interval(0.2, 1.0))).animate(curved);
+  }
+
   @override
-  bool get opaque => false;
+  void dispose() {
+    _curvedAnimation?.dispose();
+    super.dispose();
+  }
+
+  @override
+  bool get opaque => true;
 
   @override
   bool get barrierDismissible => false;
@@ -190,11 +221,48 @@ class _CustomOpenContainerRoute<T> extends PageRoute<T> {
       return child;
     }
 
-    final Animation<double> curved = CurvedAnimation(
-      parent: animation,
-      curve: Curves.fastOutSlowIn,
-      reverseCurve: Curves.fastOutSlowIn.flipped,
+    _ensureAnimations(animation);
+    final curved = _curvedAnimation!;
+    final closedOpacityAnimation = _closedOpacityAnimation!;
+    final openOpacityAnimation = _openOpacityAnimation!;
+
+    final Widget closedChild = FittedBox(
+      fit: BoxFit.fitWidth,
+      alignment: Alignment.topLeft,
+      child: SizedBox(
+        width: cardRect.width,
+        height: cardRect.height,
+        child: FadeTransition(
+          opacity: closedOpacityAnimation,
+          child: RepaintBoundary(
+            child: TickerMode(
+              enabled: false,
+              child: IgnorePointer(child: closedBuilder(context, () {})),
+            ),
+          ),
+        ),
+      ),
     );
+
+    final Widget openChild = FittedBox(
+      fit: BoxFit.fitWidth,
+      alignment: Alignment.topLeft,
+      child: SizedBox(
+        width: screenSize.width,
+        height: screenSize.height,
+        child: FadeTransition(
+          opacity: openOpacityAnimation,
+          child: RepaintBoundary(
+            child: IgnorePointer(
+              ignoring: !animation.isCompleted,
+              child: child,
+            ),
+          ),
+        ),
+      ),
+    );
+
+    final bool hasElevation = closedElevation > 0 || openElevation > 0;
 
     return AnimatedBuilder(
       animation: curved,
@@ -212,9 +280,6 @@ class _CustomOpenContainerRoute<T> extends PageRoute<T> {
         final double elevation =
             closedElevation + (openElevation - closedElevation) * t;
 
-        final double closedOpacity = (1.0 - (t / 0.25)).clamp(0.0, 1.0);
-        final double openOpacity = ((t - 0.2) / 0.8).clamp(0.0, 1.0);
-
         final Color containerBg;
         if (t <= 0.25) {
           containerBg =
@@ -227,77 +292,56 @@ class _CustomOpenContainerRoute<T> extends PageRoute<T> {
 
         final double scrimOpacity = (t * 0.4).clamp(0.0, 0.4);
 
-        return Stack(
+        final Widget contentStack = Stack(
+          fit: StackFit.passthrough,
           children: [
-            if (scrimOpacity > 0)
-              Positioned.fill(
-                child: ColoredBox(
-                  color: Colors.black.withValues(alpha: scrimOpacity),
-                ),
-              ),
             Positioned(
-              left: left,
-              top: top,
+              left: 0,
+              top: 0,
               width: width,
               height: height,
-              child: RepaintBoundary(
-                child: Material(
-                  color: containerBg,
-                  elevation: elevation,
-                  borderRadius: BorderRadius.circular(radius),
-                  clipBehavior: Clip.antiAlias,
-                  child: Stack(
-                    fit: StackFit.passthrough,
-                    children: [
-                      if (closedOpacity > 0)
-                        Positioned(
-                          left: 0,
-                          top: 0,
-                          width: width,
-                          height: height,
-                          child: FittedBox(
-                            fit: BoxFit.fitWidth,
-                            alignment: Alignment.topLeft,
-                            child: SizedBox(
-                              width: cardRect.width,
-                              height: cardRect.height,
-                              child: Opacity(
-                                opacity: closedOpacity,
-                                child: IgnorePointer(
-                                  child: closedBuilder(context, () {}),
-                                ),
-                              ),
-                            ),
-                          ),
-                        ),
-                      if (openOpacity > 0)
-                        Positioned(
-                          left: 0,
-                          top: 0,
-                          width: width,
-                          height: height,
-                          child: FittedBox(
-                            fit: BoxFit.fitWidth,
-                            alignment: Alignment.topLeft,
-                            child: SizedBox(
-                              width: screenSize.width,
-                              height: screenSize.height,
-                              child: Opacity(
-                                opacity: openOpacity,
-                                child: IgnorePointer(
-                                  ignoring: !animation.isCompleted,
-                                  child: child,
-                                ),
-                              ),
-                            ),
-                          ),
-                        ),
-                    ],
-                  ),
+              child: closedChild,
+            ),
+            Positioned(
+              left: 0,
+              top: 0,
+              width: width,
+              height: height,
+              child: openChild,
+            ),
+          ],
+        );
+
+        final Widget containerSurface = hasElevation
+            ? Material(
+                color: containerBg,
+                elevation: elevation,
+                borderRadius: BorderRadius.circular(radius),
+                clipBehavior: Clip.antiAlias,
+                child: contentStack,
+              )
+            : ClipRRect(
+                borderRadius: BorderRadius.circular(radius),
+                child: Material(color: containerBg, child: contentStack),
+              );
+
+        return SizedBox.expand(
+          child: ColoredBox(
+            color: scrimOpacity > 0
+                ? Colors.black.withValues(alpha: scrimOpacity)
+                : Colors.transparent,
+            child: Align(
+              alignment: Alignment.topLeft,
+              child: Transform.translate(
+                offset: Offset(left, top),
+                child: SizedBox(
+                  width: width,
+                  height: height,
+                  child: containerSurface,
                 ),
               ),
             ),
-          ],
+          ),
         );
       },
     );

@@ -3,6 +3,7 @@ import 'package:zenbu/components/character_details_page/character_description.da
 import 'package:zenbu/components/character_details_page/character_header.dart';
 import 'package:zenbu/components/character_details_page/character_relations.dart';
 import 'package:zenbu/components/staff_details_page/characters_voiced.dart';
+import 'package:zenbu/components/global/keep_alive_section.dart';
 import 'package:zenbu/pages/error_page.dart';
 import 'package:flutter/material.dart';
 
@@ -67,30 +68,34 @@ class _StaffDetailsPageState extends State<StaffDetailsPage> {
         }
         final voicedCharacters = uniqueCharacters.values.toList();
 
+        final List<Widget> sections = [
+          CharacterHeader(
+            characterImage: staff["image"]["large"],
+            characterName: staff["name"]["full"],
+            characterSecondaryNames: (secondaryNames).join(', '),
+          ),
+          CharacterDescription(
+            characterGender: (staff["gender"] != null)
+                ? staff["gender"]
+                : "N/A",
+            characterDescription: (staff["description"] != null)
+                ? staff["description"]
+                : "",
+          ),
+          if (staffMediaRelations.isNotEmpty)
+            CharacterRelations(relations: staffMediaRelations),
+          if (voicedCharacters.isNotEmpty)
+            CharactersVoiced(characters: voicedCharacters),
+        ];
+
         return Scaffold(
           appBar: AppBar(),
-          body: SingleChildScrollView(
-            child: SafeArea(
-              child: Column(
-                children: [
-                  CharacterHeader(
-                    characterImage: staff["image"]["large"],
-                    characterName: staff["name"]["full"],
-                    characterSecondaryNames: (secondaryNames).join(', '),
-                  ),
-                  CharacterDescription(
-                    characterGender: (staff["gender"] != null)
-                        ? staff["gender"]
-                        : "N/A",
-                    characterDescription: (staff["description"] != null)
-                        ? staff["description"]
-                        : "",
-                  ),
-                  if (staffMediaRelations.isNotEmpty)
-                    CharacterRelations(relations: staffMediaRelations),
-                  if (voicedCharacters.isNotEmpty)
-                    CharactersVoiced(characters: voicedCharacters),
-                ],
+          body: SafeArea(
+            child: ListView.builder(
+              itemCount: sections.length,
+              itemBuilder: (context, index) => KeepAliveSection(
+                key: ValueKey('staff_sec_$index'),
+                child: sections[index],
               ),
             ),
           ),

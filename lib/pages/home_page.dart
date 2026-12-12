@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import 'package:flutter_svg/flutter_svg.dart';
 import 'package:zenbu/components/global/custom_image.dart';
+import 'package:zenbu/components/global/keep_alive_section.dart';
 import 'package:zenbu/services/anilist/anilist.dart';
 import 'package:zenbu/state_provider.dart';
 import 'package:zenbu/components/home_page/media_list.dart';
@@ -233,136 +234,96 @@ class _HomePageState extends State<HomePage> {
                       });
                       final animeData = _extractListEntries(data, "animeList");
                       final mangaData = _extractListEntries(data, "mangaList");
-
-                      if (!showAnime && !showManga && !showRecommendations) {
-                        return const _BothDisabledView();
-                      }
-
-                      final bool recommendationsActive =
-                          showRecommendations &&
-                          provider.recommendations.isNotEmpty;
-                      final int activeCount =
-                          (showAnime ? 1 : 0) +
-                          (showManga ? 1 : 0) +
-                          (recommendationsActive ? 1 : 0);
-                      final bool singleListActive = activeCount == 1;
-
-                      final List<Widget> listWidgets = [];
-                      for (var key in homeListOrder) {
-                        if (key == 'anime' && showAnime) {
-                          listWidgets.add(
-                            MediaList(
-                              items: animeData,
-                              isAnime: true,
-                              multiRow: singleListActive,
-                            ),
-                          );
-                        } else if (key == 'manga' && showManga) {
-                          listWidgets.add(
-                            MediaList(
-                              items: mangaData,
-                              isAnime: false,
-                              multiRow: singleListActive,
-                            ),
-                          );
-                        } else if (key == 'recommendations' &&
-                            recommendationsActive) {
-                          listWidgets.add(
-                            MediaList(
-                              items: provider.recommendations,
-                              isAnime: true,
-                              title: context.l10n.recommendedForYou,
-                              multiRow: singleListActive,
-                            ),
-                          );
-                        }
-                      }
-
-                      const double topSpacing = 24.0;
-
-                      return SingleChildScrollView(
-                        physics: const AlwaysScrollableScrollPhysics(),
-                        child: SafeArea(
-                          child: Column(
-                            children: [
-                              const SizedBox(height: topSpacing),
-                              ...listWidgets,
-                              const SizedBox(height: 16),
-                            ],
-                          ),
-                        ),
+                      return _buildHomeBody(
+                        context: context,
+                        provider: provider,
+                        animeData: animeData,
+                        mangaData: mangaData,
+                        showAnime: showAnime,
+                        showManga: showManga,
+                        showRecommendations: showRecommendations,
+                        homeListOrder: homeListOrder,
                       );
                     },
                   )
-                : (!showAnime && !showManga && !showRecommendations)
-                ? const _BothDisabledView()
-                : SingleChildScrollView(
-                    physics: const AlwaysScrollableScrollPhysics(),
-                    child: Builder(
-                      builder: (context) {
-                        final bool recommendationsActive =
-                            showRecommendations &&
-                            provider.recommendations.isNotEmpty;
-                        final int activeCount =
-                            (showAnime ? 1 : 0) +
-                            (showManga ? 1 : 0) +
-                            (recommendationsActive ? 1 : 0);
-                        final bool singleListActive = activeCount == 1;
-
-                        final List<Widget> listWidgets = [];
-                        for (var key in homeListOrder) {
-                          if (key == 'anime' && showAnime) {
-                            listWidgets.add(
-                              MediaList(
-                                items: _extractListEntries(
-                                  providerData,
-                                  "animeList",
-                                ),
-                                isAnime: true,
-                                multiRow: singleListActive,
-                              ),
-                            );
-                          } else if (key == 'manga' && showManga) {
-                            listWidgets.add(
-                              MediaList(
-                                items: _extractListEntries(
-                                  providerData,
-                                  "mangaList",
-                                ),
-                                isAnime: false,
-                                multiRow: singleListActive,
-                              ),
-                            );
-                          } else if (key == 'recommendations' &&
-                              recommendationsActive) {
-                            listWidgets.add(
-                              MediaList(
-                                items: provider.recommendations,
-                                isAnime: true,
-                                title: context.l10n.recommendedForYou,
-                                multiRow: singleListActive,
-                              ),
-                            );
-                          }
-                        }
-
-                        const double topSpacing = 24.0;
-
-                        return SafeArea(
-                          child: Column(
-                            children: [
-                              const SizedBox(height: topSpacing),
-                              ...listWidgets,
-                              const SizedBox(height: 16),
-                            ],
-                          ),
-                        );
-                      },
-                    ),
+                : _buildHomeBody(
+                    context: context,
+                    provider: provider,
+                    animeData: _extractListEntries(providerData, "animeList"),
+                    mangaData: _extractListEntries(providerData, "mangaList"),
+                    showAnime: showAnime,
+                    showManga: showManga,
+                    showRecommendations: showRecommendations,
+                    homeListOrder: homeListOrder,
                   ),
           ),
         );
       },
+    );
+  }
+
+  Widget _buildHomeBody({
+    required BuildContext context,
+    required StateProvider provider,
+    required List<dynamic> animeData,
+    required List<dynamic> mangaData,
+    required bool showAnime,
+    required bool showManga,
+    required bool showRecommendations,
+    required List<String> homeListOrder,
+  }) {
+    if (!showAnime && !showManga && !showRecommendations) {
+      return const _BothDisabledView();
+    }
+
+    final bool recommendationsActive =
+        showRecommendations && provider.recommendations.isNotEmpty;
+    final int activeCount =
+        (showAnime ? 1 : 0) +
+        (showManga ? 1 : 0) +
+        (recommendationsActive ? 1 : 0);
+    final bool singleListActive = activeCount == 1;
+
+    final List<String> activeSections = [];
+    for (final key in homeListOrder) {
+      if ((key == 'anime' && showAnime) ||
+          (key == 'manga' && showManga) ||
+          (key == 'recommendations' && recommendationsActive)) {
+        activeSections.add(key);
+      }
+    }
+
+    return SafeArea(
+      child: ListView.builder(
+        physics: const AlwaysScrollableScrollPhysics(),
+        padding: const EdgeInsets.only(top: 24.0, bottom: 16.0),
+        itemCount: activeSections.length,
+        itemBuilder: (context, index) {
+          final key = activeSections[index];
+          final Widget child;
+          if (key == 'anime') {
+            child = MediaList(
+              items: animeData,
+              isAnime: true,
+              multiRow: singleListActive,
+            );
+          } else if (key == 'manga') {
+            child = MediaList(
+              items: mangaData,
+              isAnime: false,
+              multiRow: singleListActive,
+            );
+          } else {
+            child = MediaList(
+              items: provider.recommendations,
+              isAnime: true,
+              title: context.l10n.recommendedForYou,
+              multiRow: singleListActive,
+            );
+          }
+          return KeepAliveSection(key: ValueKey(key), child: child);
+        },
+      ),
     );
   }
 }

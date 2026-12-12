@@ -195,27 +195,19 @@ class _UserProfilePageState extends State<UserProfilePage>
                 controller: _tabController,
                 children: [
                   _KeepAliveWrapper(
-                    child: SingleChildScrollView(
-                      key: const PageStorageKey('user_anime_stats'),
-                      physics: const AlwaysScrollableScrollPhysics(),
-                      child: ProfileStatsTab(
-                        statistics: animeStats,
-                        isAnime: true,
-                        userId: userId,
-                        username: username,
-                      ),
+                    child: ProfileStatsTab(
+                      statistics: animeStats,
+                      isAnime: true,
+                      userId: userId,
+                      username: username,
                     ),
                   ),
                   _KeepAliveWrapper(
-                    child: SingleChildScrollView(
-                      key: const PageStorageKey('user_manga_stats'),
-                      physics: const AlwaysScrollableScrollPhysics(),
-                      child: ProfileStatsTab(
-                        statistics: mangaStats,
-                        isAnime: false,
-                        userId: userId,
-                        username: username,
-                      ),
+                    child: ProfileStatsTab(
+                      statistics: mangaStats,
+                      isAnime: false,
+                      userId: userId,
+                      username: username,
                     ),
                   ),
                 ],

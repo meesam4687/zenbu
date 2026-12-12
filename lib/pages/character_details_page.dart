@@ -3,6 +3,7 @@ import 'package:zenbu/components/character_details_page/character_description.da
 import 'package:zenbu/components/character_details_page/character_header.dart';
 import 'package:zenbu/components/character_details_page/character_relations.dart';
 import 'package:zenbu/components/character_details_page/character_vas.dart';
+import 'package:zenbu/components/global/keep_alive_section.dart';
 import 'package:zenbu/pages/error_page.dart';
 import 'package:flutter/material.dart';
 
@@ -66,33 +67,35 @@ class _CharacterDetailsPageState extends State<CharacterDetailsPage> {
         }
         characterVAs = uniqueVAs.values.toList();
 
+        final List<Widget> sections = [
+          CharacterHeader(
+            characterImage: data["data"]["Character"]["image"]["large"],
+            characterName: data["data"]["Character"]["name"]["full"],
+            characterSecondaryNames: (secondaryNames).join(', '),
+          ),
+          CharacterDescription(
+            characterGender: (data["data"]["Character"]["gender"] != null)
+                ? data["data"]["Character"]["gender"]
+                : "N/A",
+            characterDescription:
+                (data["data"]["Character"]["description"] != null)
+                ? data["data"]["Character"]["description"]
+                : "",
+          ),
+          CharacterRelations(
+            relations: data["data"]["Character"]["media"]["edges"] as List,
+          ),
+          if (characterVAs.isNotEmpty) CharacterVAs(vas: characterVAs),
+        ];
+
         return Scaffold(
           appBar: AppBar(),
-          body: SingleChildScrollView(
-            child: SafeArea(
-              child: Column(
-                children: [
-                  CharacterHeader(
-                    characterImage: data["data"]["Character"]["image"]["large"],
-                    characterName: data["data"]["Character"]["name"]["full"],
-                    characterSecondaryNames: (secondaryNames).join(', '),
-                  ),
-                  CharacterDescription(
-                    characterGender:
-                        (data["data"]["Character"]["gender"] != null)
-                        ? data["data"]["Character"]["gender"]
-                        : "N/A",
-                    characterDescription:
-                        (data["data"]["Character"]["description"] != null)
-                        ? data["data"]["Character"]["description"]
-                        : "",
-                  ),
-                  CharacterRelations(
-                    relations:
-                        data["data"]["Character"]["media"]["edges"] as List,
-                  ),
-                  if (characterVAs.isNotEmpty) CharacterVAs(vas: characterVAs),
-                ],
+          body: SafeArea(
+            child: ListView.builder(
+              itemCount: sections.length,
+              itemBuilder: (context, index) => KeepAliveSection(
+                key: ValueKey('char_sec_$index'),
+                child: sections[index],
               ),
             ),
           ),

@@ -19,6 +19,8 @@ class ShimmerPlaceholder extends StatefulWidget {
 class _ShimmerPlaceholderState extends State<ShimmerPlaceholder>
     with SingleTickerProviderStateMixin {
   late AnimationController _controller;
+  late Color _baseColor;
+  late Color _highlightColor;
 
   @override
   void initState() {
@@ -30,6 +32,35 @@ class _ShimmerPlaceholderState extends State<ShimmerPlaceholder>
   }
 
   @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final theme = Theme.of(context);
+    final isDark = theme.brightness == Brightness.dark;
+    _baseColor = isDark
+        ? Color.lerp(
+            theme.colorScheme.surfaceContainerHighest,
+            Colors.black,
+            0.65,
+          )!
+        : Color.lerp(
+            theme.colorScheme.surfaceContainerHighest,
+            Colors.white,
+            0.65,
+          )!;
+    _highlightColor = isDark
+        ? Color.lerp(
+            theme.colorScheme.surfaceContainerHighest,
+            Colors.white,
+            0.42,
+          )!
+        : Color.lerp(
+            theme.colorScheme.surfaceContainerHighest,
+            Colors.black,
+            0.42,
+          )!;
+  }
+
+  @override
   void dispose() {
     _controller.dispose();
     super.dispose();
@@ -37,52 +68,30 @@ class _ShimmerPlaceholderState extends State<ShimmerPlaceholder>
 
   @override
   Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final isDark = theme.brightness == Brightness.dark;
+    final borderRadius = widget.borderRadius ?? BorderRadius.circular(10);
 
-    final baseColor = isDark
-        ? Color.lerp(
-            theme.colorScheme.surfaceContainerHighest,
-            Colors.black,
-            0.65,
-          )!
-        : Color.lerp(
-            theme.colorScheme.surfaceContainerHighest,
-            Colors.white,
-            0.65,
-          )!;
-    final highlightColor = isDark
-        ? Color.lerp(
-            theme.colorScheme.surfaceContainerHighest,
-            Colors.white,
-            0.42,
-          )!
-        : Color.lerp(
-            theme.colorScheme.surfaceContainerHighest,
-            Colors.black,
-            0.42,
-          )!;
-
-    return AnimatedBuilder(
-      animation: _controller,
-      builder: (context, child) {
-        return Container(
-          width: widget.width,
-          height: widget.height,
-          decoration: BoxDecoration(
-            borderRadius: widget.borderRadius ?? BorderRadius.circular(10),
-            gradient: LinearGradient(
-              begin: Alignment.topLeft,
-              end: Alignment.bottomRight,
-              colors: [baseColor, highlightColor, baseColor],
-              stops: const [0.3, 0.5, 0.7],
-              transform: SlidingGradientTransform(
-                slidePercent: _controller.value,
+    return RepaintBoundary(
+      child: AnimatedBuilder(
+        animation: _controller,
+        builder: (context, child) {
+          return Container(
+            width: widget.width,
+            height: widget.height,
+            decoration: BoxDecoration(
+              borderRadius: borderRadius,
+              gradient: LinearGradient(
+                begin: Alignment.topLeft,
+                end: Alignment.bottomRight,
+                colors: [_baseColor, _highlightColor, _baseColor],
+                stops: const [0.3, 0.5, 0.7],
+                transform: SlidingGradientTransform(
+                  slidePercent: _controller.value,
+                ),
               ),
             ),
-          ),
-        );
-      },
+          );
+        },
+      ),
     );
   }
 }

@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import 'package:zenbu/services/anilist/anilist.dart';
 import 'package:zenbu/components/global/banner.dart';
+import 'package:zenbu/components/global/keep_alive_section.dart';
 import 'package:zenbu/components/media_discovery_page/horizontal_list.dart';
 import 'package:zenbu/components/media_discovery_page/search_segment.dart';
 import 'package:zenbu/components/media_discovery_page/simulcasts_button.dart';
@@ -20,6 +21,15 @@ class MediaDiscoveryPage extends StatefulWidget {
 
 class _MediaDiscoveryPageState extends State<MediaDiscoveryPage> {
   late Future<Map<String, dynamic>> _data;
+  final PageController _bannerPageController = PageController(
+    viewportFraction: 1.0,
+  );
+
+  @override
+  void dispose() {
+    _bannerPageController.dispose();
+    super.dispose();
+  }
 
   void _loadData() {
     setState(() {
@@ -123,117 +133,136 @@ class _MediaDiscoveryPageState extends State<MediaDiscoveryPage> {
   }
 
   Widget _buildContent(Map dataMap) {
+    final data = dataMap["data"] as Map?;
     final mediaList = widget.isAnime
-        ? ((dataMap["data"]?["popularSeason"]?["media"] as List?) ?? [])
-        : ((dataMap["data"]?["trending"]?["media"] as List?) ?? []);
+        ? ((data?["popularSeason"]?["media"] as List?) ?? [])
+        : ((data?["trending"]?["media"] as List?) ?? []);
 
-    return SingleChildScrollView(
-      physics: const AlwaysScrollableScrollPhysics(),
-      child: SafeArea(
-        child: Column(
-          children: [
-            SizedBox(
-              height: 240,
-              child: PageView.builder(
-                itemCount: mediaList.length,
-                controller: PageController(viewportFraction: 1.0),
-                itemBuilder: (context, index) {
-                  final media = mediaList[index];
-                  final List? genresList = media["genres"] as List?;
-                  final String tagString = genresList != null
-                      ? genresList.map((tag) => tag.toString()).join(" • ")
-                      : "";
-                  final String displayTags = tagString.length > 20
-                      ? "${tagString.substring(0, 20)}..."
-                      : tagString;
-
-                  return AiringBanner(
-                    id: media["id"],
-                    bannerImage: media["bannerImage"]?.toString() ?? '',
-                    coverImage: media["coverImage"]?["large"]?.toString() ?? '',
-                    title: Provider.of<StateProvider>(
-                      context,
-                      listen: false,
-                    ).resolveTitle(media["title"] as Map?),
-                    totalEpisodes: widget.isAnime
-                        ? (media["episodes"] != null
-                              ? media["episodes"].toString()
-                              : "??")
-                        : null,
-                    airedEpisodes: widget.isAnime
-                        ? ((media["nextAiringEpisode"] != null)
-                              ? (media["nextAiringEpisode"]["episode"] - 1)
-                                    .toString()
-                              : "0")
-                        : null,
-                    tagString: displayTags,
-                    type: media["type"].toString().toLowerCase(),
-                  );
-                },
-              ),
+    final List<({String heading, List? mediaArray, PageType pagetype})>
+    sections = widget.isAnime
+        ? [
+            (
+              heading: context.l10n.trendingNow,
+              mediaArray: (data?["trending"]?["media"] as List?) ?? [],
+              pagetype: PageType.trendingAnime,
             ),
-            if (widget.isAnime) ...[
-              SimulcastsButton(medias: mediaList),
-              const SizedBox(height: 10),
-            ] else ...[
-              const SizedBox(height: 10),
-            ],
-            if (widget.isAnime) ...[
-              HorizontalList(
-                heading: context.l10n.trendingNow,
-                mediaArray:
-                    (dataMap["data"]?["trending"]?["media"] as List?) ?? [],
-                pagetype: PageType.trendingAnime,
+            (
+              heading: context.l10n.popularThisSeason,
+              mediaArray: (data?["popularSeason"]?["media"] as List?) ?? [],
+              pagetype: PageType.popularSeasonAnime,
+            ),
+            (
+              heading: context.l10n.upcoming,
+              mediaArray: (data?["upcoming"]?["media"] as List?) ?? [],
+              pagetype: PageType.upcomingAnime,
+            ),
+            (
+              heading: context.l10n.allTimePopular,
+              mediaArray: (data?["allTimePopular"]?["media"] as List?) ?? [],
+              pagetype: PageType.popularAllTimeAnime,
+            ),
+            (
+              heading: context.l10n.highestRated,
+              mediaArray: (data?["highestRated"]?["media"] as List?) ?? [],
+              pagetype: PageType.highestRatedAnime,
+            ),
+          ]
+        : [
+            (
+              heading: context.l10n.trendingNow,
+              mediaArray: (data?["trending"]?["media"] as List?) ?? [],
+              pagetype: PageType.trendingManga,
+            ),
+            (
+              heading: context.l10n.allTimePopular,
+              mediaArray: (data?["allTimePopular"]?["media"] as List?) ?? [],
+              pagetype: PageType.popularAllTimeManga,
+            ),
+            (
+              heading: context.l10n.highestRated,
+              mediaArray: (data?["highestRated"]?["media"] as List?) ?? [],
+              pagetype: PageType.highestRatedManga,
+            ),
+          ];
+
+    return SafeArea(
+      child: ListView.builder(
+        physics: const AlwaysScrollableScrollPhysics(),
+        itemCount: 2 + sections.length,
+        itemBuilder: (context, index) {
+          if (index == 0) {
+            return KeepAliveSection(
+              key: const ValueKey('discovery_banner'),
+              child: SizedBox(
+                height: 240,
+                child: PageView.builder(
+                  itemCount: mediaList.length,
+                  controller: _bannerPageController,
+                  itemBuilder: (context, bannerIdx) {
+                    final media = mediaList[bannerIdx];
+                    final List? genresList = media["genres"] as List?;
+                    final String tagString = genresList != null
+                        ? genresList.map((tag) => tag.toString()).join(" • ")
+                        : "";
+                    final String displayTags = tagString.length > 20
+                        ? "${tagString.substring(0, 20)}..."
+                        : tagString;
+
+                    return AiringBanner(
+                      id: media["id"],
+                      bannerImage: media["bannerImage"]?.toString() ?? '',
+                      coverImage:
+                          media["coverImage"]?["large"]?.toString() ?? '',
+                      title: Provider.of<StateProvider>(
+                        context,
+                        listen: false,
+                      ).resolveTitle(media["title"] as Map?),
+                      totalEpisodes: widget.isAnime
+                          ? (media["episodes"] != null
+                                ? media["episodes"].toString()
+                                : "??")
+                          : null,
+                      airedEpisodes: widget.isAnime
+                          ? ((media["nextAiringEpisode"] != null)
+                                ? (media["nextAiringEpisode"]["episode"] - 1)
+                                      .toString()
+                                : "0")
+                          : null,
+                      tagString: displayTags,
+                      type: media["type"].toString().toLowerCase(),
+                    );
+                  },
+                ),
               ),
-              HorizontalList(
-                heading: context.l10n.popularThisSeason,
-                mediaArray:
-                    (dataMap["data"]?["popularSeason"]?["media"] as List?) ??
-                    [],
-                pagetype: PageType.popularSeasonAnime,
-              ),
-              HorizontalList(
-                heading: context.l10n.upcoming,
-                mediaArray:
-                    (dataMap["data"]?["upcoming"]?["media"] as List?) ?? [],
-                pagetype: PageType.upcomingAnime,
-              ),
-              HorizontalList(
-                heading: context.l10n.allTimePopular,
-                mediaArray:
-                    (dataMap["data"]?["allTimePopular"]?["media"] as List?) ??
-                    [],
-                pagetype: PageType.popularAllTimeAnime,
-              ),
-              HorizontalList(
-                heading: context.l10n.highestRated,
-                mediaArray:
-                    (dataMap["data"]?["highestRated"]?["media"] as List?) ?? [],
-                pagetype: PageType.highestRatedAnime,
-              ),
-            ] else ...[
-              HorizontalList(
-                heading: context.l10n.trendingNow,
-                mediaArray:
-                    (dataMap["data"]?["trending"]?["media"] as List?) ?? [],
-                pagetype: PageType.trendingManga,
-              ),
-              HorizontalList(
-                heading: context.l10n.allTimePopular,
-                mediaArray:
-                    (dataMap["data"]?["allTimePopular"]?["media"] as List?) ??
-                    [],
-                pagetype: PageType.popularAllTimeManga,
-              ),
-              HorizontalList(
-                heading: context.l10n.highestRated,
-                mediaArray:
-                    (dataMap["data"]?["highestRated"]?["media"] as List?) ?? [],
-                pagetype: PageType.highestRatedManga,
-              ),
-            ],
-          ],
-        ),
+            );
+          }
+
+          if (index == 1) {
+            if (widget.isAnime) {
+              return KeepAliveSection(
+                key: const ValueKey('discovery_simulcasts'),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    SimulcastsButton(medias: mediaList),
+                    const SizedBox(height: 10),
+                  ],
+                ),
+              );
+            }
+            return const SizedBox(height: 10);
+          }
+
+          final section = sections[index - 2];
+          return KeepAliveSection(
+            key: ValueKey(section.pagetype),
+            child: HorizontalList(
+              heading: section.heading,
+              mediaArray: section.mediaArray,
+              pagetype: section.pagetype,
+            ),
+          );
+        },
       ),
     );
   }

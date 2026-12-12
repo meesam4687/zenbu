@@ -14,6 +14,7 @@ import 'package:url_launcher/url_launcher.dart';
 import 'package:html/parser.dart' show parseFragment;
 import 'package:flutter_svg/flutter_svg.dart';
 import 'package:cached_network_image/cached_network_image.dart';
+import 'package:zenbu/components/global/keep_alive_section.dart';
 import 'package:zenbu/pages/media_search_page.dart';
 
 String _convertHtmlToMarkdown(String html) {
@@ -45,19 +46,40 @@ String _convertHtmlToMarkdown(String html) {
 }
 
 class DetailsPane extends StatefulWidget {
-  const DetailsPane({super.key, required this.mediaId, required this.isAnime});
+  const DetailsPane({
+    super.key,
+    required this.mediaId,
+    required this.isAnime,
+    this.mediaData,
+  });
 
   final int mediaId;
   final bool isAnime;
+  final Map<String, dynamic>? mediaData;
 
   @override
   State<DetailsPane> createState() => _DetailsPaneState();
 }
 
+enum _DetailSection {
+  details,
+  description,
+  genresAndTags,
+  characters,
+  relations,
+  staff,
+  recommendations,
+  links,
+}
+
 class _DetailsPaneState extends State<DetailsPane>
     with AutomaticKeepAliveClientMixin {
-  late Future<Map<String, dynamic>> mediaData;
-  Timer? _countdownTimer;
+  Future<Map<String, dynamic>>? _mediaFuture;
+  final Map<String, double> _heightCache = {};
+  String? _cachedMarkdownTitle;
+  String? _cachedMarkdown;
+  Map? _cachedRecsSource;
+  List _cachedRecommendations = const [];
 
   @override
   bool get wantKeepAlive => true;
@@ -65,41 +87,43 @@ class _DetailsPaneState extends State<DetailsPane>
   @override
   void initState() {
     super.initState();
-    mediaData = widget.isAnime
-        ? getAnimeData(widget.mediaId)
-        : getMangaData(widget.mediaId);
-
-    if (widget.isAnime) {
-      _countdownTimer = Timer.periodic(const Duration(minutes: 1), (timer) {
-        if (mounted) {
-          setState(() {});
-        }
-      });
+    if (widget.mediaData != null) {
+      _cacheRecommendations(widget.mediaData!);
+    } else {
+      _mediaFuture = widget.isAnime
+          ? getAnimeData(widget.mediaId)
+          : getMangaData(widget.mediaId);
     }
+  }
+
+  void _cacheRecommendations(Map media) {
+    if (_cachedRecsSource == media) return;
+    _cachedRecsSource = media;
+    _cachedRecommendations =
+        ((media["recommendations"]?["edges"] as List?) ?? [])
+            .where((e) => e["node"]?["media"] != null)
+            .toList();
   }
 
   @override
-  void dispose() {
-    _countdownTimer?.cancel();
-    super.dispose();
-  }
-
-  String _formatTimeRemaining(BuildContext context, int seconds) {
-    int days = seconds ~/ 86400;
-    int hours = (seconds % 86400) ~/ 3600;
-
-    List<String> parts = [];
-    if (days > 0) {
-      parts.add(context.l10n.daysCount(days));
+  void didUpdateWidget(covariant DetailsPane oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.mediaData != oldWidget.mediaData ||
+        widget.mediaId != oldWidget.mediaId ||
+        widget.isAnime != oldWidget.isAnime) {
+      _heightCache.clear();
+      _cachedMarkdown = null;
+      _cachedMarkdownTitle = null;
+      _cachedRecsSource = null;
+      _cachedRecommendations = const [];
+      if (widget.mediaData != null) {
+        _cacheRecommendations(widget.mediaData!);
+      } else if (widget.mediaId != oldWidget.mediaId) {
+        _mediaFuture = widget.isAnime
+            ? getAnimeData(widget.mediaId)
+            : getMangaData(widget.mediaId);
+      }
     }
-    if (hours > 0) {
-      parts.add(context.l10n.hoursCount(hours));
-    }
-
-    if (parts.isEmpty) {
-      return context.l10n.lessThanAnHour;
-    }
-    return parts.join(" ");
   }
 
   Widget _buildLinkIcon(String? iconUrl) {
@@ -221,23 +245,18 @@ class _DetailsPaneState extends State<DetailsPane>
     return seasonYear != null ? '$seasonText, $seasonYear' : seasonText;
   }
 
-  String _formatState(String state) {
-    if (state.isEmpty) return state;
-    final words = state.replaceAll('_', ' ').split(' ');
-    return words
-        .where((w) => w.isNotEmpty)
-        .map((word) => word[0].toUpperCase() + word.substring(1).toLowerCase())
-        .join(' ');
-  }
-
   double _calculateListHeight(
     BuildContext context,
+    String cacheKey,
     List items, {
-    required String Function(dynamic) getTitle,
-    String? Function(dynamic)? getState,
+    required bool hasState,
   }) {
     if (items.isEmpty) return 0.0;
     final textScaler = MediaQuery.textScalerOf(context);
+    final fullKey = '$cacheKey:$hasState:${textScaler.hashCode}';
+    final cached = _heightCache[fullKey];
+    if (cached != null) return cached;
+
     final themeTextStyle = Theme.of(context).textTheme.bodyMedium;
     final titleStyle = (themeTextStyle ?? const TextStyle()).copyWith(
       fontWeight: FontWeight.bold,
@@ -246,42 +265,650 @@ class _DetailsPaneState extends State<DetailsPane>
       fontWeight: FontWeight.w200,
     );
 
-    double maxContentHeight = 0.0;
-    for (final item in items) {
-      final title = getTitle(item);
-      final titlePainter = TextPainter(
-        text: TextSpan(text: title, style: titleStyle),
-        maxLines: 2,
+    final titlePainter = TextPainter(
+      text: TextSpan(text: 'Ag\nAg', style: titleStyle),
+      maxLines: 2,
+      textDirection: TextDirection.ltr,
+      textScaler: textScaler,
+    )..layout(maxWidth: 110.0);
+
+    double stateHeight = 0.0;
+    if (hasState) {
+      final statePainter = TextPainter(
+        text: TextSpan(text: 'Ag', style: stateStyle),
+        maxLines: 1,
         textDirection: TextDirection.ltr,
         textScaler: textScaler,
       )..layout(maxWidth: 110.0);
-
-      double stateHeight = 0.0;
-      final rawState = getState?.call(item);
-      if (rawState != null && rawState.isNotEmpty) {
-        final formattedState = _formatState(rawState);
-        final statePainter = TextPainter(
-          text: TextSpan(text: formattedState, style: stateStyle),
-          maxLines: 1,
-          textDirection: TextDirection.ltr,
-          textScaler: textScaler,
-        )..layout(maxWidth: 110.0);
-        stateHeight = statePainter.height;
-      }
-
-      final double itemHeight = 168.0 + titlePainter.height + stateHeight;
-      if (itemHeight > maxContentHeight) {
-        maxContentHeight = itemHeight;
-      }
+      stateHeight = statePainter.height;
     }
-    return (maxContentHeight + 4.0).ceilToDouble();
+
+    final result = (168.0 + titlePainter.height + stateHeight + 4.0)
+        .ceilToDouble();
+    _heightCache[fullKey] = result;
+    return result;
   }
 
   @override
   Widget build(BuildContext context) {
     super.build(context);
+    if (widget.mediaData != null) {
+      return _buildLazyContent(context, widget.mediaData!);
+    }
+
+    return FutureBuilder(
+      future: _mediaFuture,
+      builder: (context, snapshot) {
+        if (snapshot.connectionState == ConnectionState.waiting) {
+          return const Center(child: CircularProgressIndicator.adaptive());
+        }
+        if (snapshot.hasError) {
+          return ErrorPage(
+            scaffold: false,
+            onReload: () {
+              setState(() {
+                _mediaFuture = widget.isAnime
+                    ? getAnimeData(widget.mediaId)
+                    : getMangaData(widget.mediaId);
+              });
+            },
+          );
+        }
+        final Map media = snapshot.data!["data"]["Media"];
+        return _buildLazyContent(context, media);
+      },
+    );
+  }
+
+  Widget _buildLazyContent(BuildContext context, Map media) {
+    _cacheRecommendations(media);
     final provider = Provider.of<StateProvider>(context);
-    Map<int, String> months = {
+    final List<dynamic> rawTags = (media['tags'] as List?) ?? [];
+    final List<dynamic> tags = rawTags.isNotEmpty
+        ? rawTags.map((tag) => tag['name'] as String).toList()
+        : [context.l10n.na];
+    final List<dynamic> rawGenres = (media['genres'] as List?) ?? [];
+    final List<dynamic> genres = rawGenres.isNotEmpty
+        ? rawGenres
+        : [context.l10n.na];
+
+    final characters = (media["characters"]?["characters"] as List?) ?? [];
+    final relationsList = (media["relations"]?["edges"] as List?) ?? [];
+    final staffList = (media["staff"]?["edges"] as List?) ?? [];
+    final recommendationsList = _cachedRecommendations;
+    final externalLinks = (media["externalLinks"] as List? ?? [])
+        .where(
+          (link) =>
+              link != null &&
+              link["url"] != null &&
+              link["url"].toString().isNotEmpty &&
+              link["isDisabled"] != true,
+        )
+        .toList();
+
+    final List<_DetailSection> sections = [
+      _DetailSection.details,
+      _DetailSection.description,
+      _DetailSection.genresAndTags,
+      if (characters.isNotEmpty) _DetailSection.characters,
+      if (relationsList.isNotEmpty) _DetailSection.relations,
+      if (staffList.isNotEmpty) _DetailSection.staff,
+      if (recommendationsList.isNotEmpty) _DetailSection.recommendations,
+      if (externalLinks.isNotEmpty) _DetailSection.links,
+    ];
+
+    return ListView.builder(
+      key: const PageStorageKey('about'),
+      physics: const AlwaysScrollableScrollPhysics(),
+      padding: const EdgeInsets.only(top: 10, left: 20, right: 20, bottom: 20),
+      itemCount: sections.length,
+      itemBuilder: (context, index) {
+        final section = sections[index];
+        final Widget child;
+        switch (section) {
+          case _DetailSection.details:
+            child = _MediaDetailsSummary(
+              media: media,
+              isAnime: widget.isAnime,
+              formatDate: _formatDate,
+              formatSeason: _formatSeason,
+            );
+          case _DetailSection.description:
+            child = _buildDescriptionSection(context, media, provider);
+          case _DetailSection.genresAndTags:
+            child = _buildGenresAndTagsSection(context, genres, tags);
+          case _DetailSection.characters:
+            child = PaginatedHorizontalList(
+              listKey: PageStorageKey('characters_${widget.mediaId}'),
+              title: context.l10n.characters,
+              initialItems: characters,
+              initialHasNextPage:
+                  media["characters"]?["pageInfo"]?["hasNextPage"] as bool? ??
+                  false,
+              loadPage: (page) => getMediaCharacters(widget.mediaId, page),
+              extractItems: (data) =>
+                  data["data"]?["Media"]?["characters"]?["characters"]
+                      as List? ??
+                  [],
+              extractHasNext: (data) =>
+                  data["data"]?["Media"]?["characters"]?["pageInfo"]?["hasNextPage"]
+                      as bool? ??
+                  false,
+              calculateHeight: (context, items) => _calculateListHeight(
+                context,
+                'characters',
+                items,
+                hasState: true,
+              ),
+              itemBuilder: (context, item, isFirst, isLast, cardHeight) {
+                return Padding(
+                  padding: EdgeInsets.only(
+                    left: isFirst ? 0 : 1,
+                    right: isLast ? 0 : 1,
+                  ),
+                  child: ItemCard(
+                    cardHeight: cardHeight,
+                    title: item["node"]["name"]["full"],
+                    image: item["node"]["image"]["large"],
+                    id: item["node"]["id"],
+                    type: "character",
+                    state: item["role"],
+                    margin: EdgeInsets.only(
+                      left: isFirst ? 0 : 4,
+                      right: isLast ? 0 : 4,
+                      top: 4,
+                      bottom: 4,
+                    ),
+                  ),
+                );
+              },
+            );
+          case _DetailSection.relations:
+            final double listHeight = _calculateListHeight(
+              context,
+              'relations',
+              relationsList,
+              hasState: true,
+            );
+            child = Container(
+              margin: const EdgeInsets.only(top: 14),
+              width: double.infinity,
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    context.l10n.relations,
+                    style: const TextStyle(
+                      fontSize: 25,
+                      fontWeight: FontWeight.bold,
+                    ),
+                  ),
+                  Container(
+                    margin: const EdgeInsets.only(top: 10),
+                    height: listHeight,
+                    width: double.infinity,
+                    child: ListView.builder(
+                      key: PageStorageKey('relations_${widget.mediaId}'),
+                      scrollDirection: Axis.horizontal,
+                      itemCount: relationsList.length,
+                      itemBuilder: (context, relIdx) {
+                        final isFirst = relIdx == 0;
+                        final isLast = relIdx == relationsList.length - 1;
+                        return Padding(
+                          padding: EdgeInsets.only(
+                            left: isFirst ? 0 : 1,
+                            right: isLast ? 0 : 1,
+                          ),
+                          child: ItemCard(
+                            cardHeight: listHeight,
+                            id: relationsList[relIdx]["node"]["id"],
+                            type: relationsList[relIdx]["node"]["type"]
+                                .toString()
+                                .toLowerCase(),
+                            title: provider.resolveTitle(
+                              relationsList[relIdx]["node"]["title"] as Map?,
+                            ),
+                            image:
+                                relationsList[relIdx]["node"]["coverImage"]["extraLarge"],
+                            state: relationsList[relIdx]["relationType"],
+                            mediaListEntry:
+                                relationsList[relIdx]["node"]["mediaListEntry"]
+                                    as Map?,
+                            listDataPreloaded: true,
+                            margin: EdgeInsets.only(
+                              left: isFirst ? 0 : 4,
+                              right: isLast ? 0 : 4,
+                              top: 4,
+                              bottom: 4,
+                            ),
+                          ),
+                        );
+                      },
+                    ),
+                  ),
+                ],
+              ),
+            );
+          case _DetailSection.staff:
+            child = PaginatedHorizontalList(
+              listKey: PageStorageKey('staff_${widget.mediaId}'),
+              topMargin: 14.0,
+              title: context.l10n.staff,
+              initialItems: staffList,
+              initialHasNextPage:
+                  media["staff"]?["pageInfo"]?["hasNextPage"] as bool? ?? false,
+              loadPage: (page) => getMediaStaff(widget.mediaId, page),
+              extractItems: (data) =>
+                  data["data"]?["Media"]?["staff"]?["edges"] as List? ?? [],
+              extractHasNext: (data) =>
+                  data["data"]?["Media"]?["staff"]?["pageInfo"]?["hasNextPage"]
+                      as bool? ??
+                  false,
+              calculateHeight: (context, items) =>
+                  _calculateListHeight(context, 'staff', items, hasState: true),
+              itemBuilder: (context, item, isFirst, isLast, cardHeight) {
+                return Padding(
+                  padding: EdgeInsets.only(
+                    left: isFirst ? 0 : 1,
+                    right: isLast ? 0 : 1,
+                  ),
+                  child: ItemCard(
+                    cardHeight: cardHeight,
+                    id: item["node"]["id"],
+                    type: "staff",
+                    title: (item["node"]["name"]["full"] as String),
+                    image: item["node"]["image"]["large"],
+                    state: (item["role"] as String),
+                    margin: EdgeInsets.only(
+                      left: isFirst ? 0 : 4,
+                      right: isLast ? 0 : 4,
+                      top: 4,
+                      bottom: 4,
+                    ),
+                  ),
+                );
+              },
+            );
+          case _DetailSection.recommendations:
+            child = PaginatedHorizontalList(
+              listKey: PageStorageKey('recommendations_${widget.mediaId}'),
+              topMargin: 14.0,
+              title: context.l10n.recommendations,
+              initialItems: recommendationsList,
+              initialHasNextPage:
+                  media["recommendations"]?["pageInfo"]?["hasNextPage"]
+                      as bool? ??
+                  false,
+              loadPage: (page) => getMediaRecommendations(widget.mediaId, page),
+              extractItems: (data) {
+                final edges =
+                    data["data"]?["Media"]?["recommendations"]?["edges"]
+                        as List? ??
+                    [];
+                return edges.where((e) => e["node"]?["media"] != null).toList();
+              },
+              extractHasNext: (data) =>
+                  data["data"]?["Media"]?["recommendations"]?["pageInfo"]?["hasNextPage"]
+                      as bool? ??
+                  false,
+              calculateHeight: (context, items) => _calculateListHeight(
+                context,
+                'recommendations',
+                items,
+                hasState: false,
+              ),
+              itemBuilder: (context, item, isFirst, isLast, cardHeight) {
+                final nodeMedia = item["node"]["media"];
+                return Padding(
+                  padding: EdgeInsets.only(
+                    left: isFirst ? 0 : 1,
+                    right: isLast ? 0 : 1,
+                  ),
+                  child: ItemCard(
+                    cardHeight: cardHeight,
+                    id: nodeMedia["id"],
+                    type: (nodeMedia["type"] as String).toLowerCase(),
+                    title: provider.resolveTitle(nodeMedia["title"] as Map?),
+                    image: nodeMedia["coverImage"]["extraLarge"],
+                    mediaListEntry: nodeMedia["mediaListEntry"] as Map?,
+                    listDataPreloaded: true,
+                    margin: EdgeInsets.only(
+                      left: isFirst ? 0 : 4,
+                      right: isLast ? 0 : 4,
+                      top: 4,
+                      bottom: 4,
+                    ),
+                  ),
+                );
+              },
+            );
+          case _DetailSection.links:
+            child = _buildLinksSection(context, externalLinks);
+        }
+        return KeepAliveSection(key: ValueKey(section), child: child);
+      },
+    );
+  }
+
+  Widget _buildDescriptionSection(
+    BuildContext context,
+    Map media,
+    StateProvider provider,
+  ) {
+    final titleMap = media["title"] as Map? ?? {};
+    final resolvedTitle = provider.resolveTitle(titleMap);
+
+    if (_cachedMarkdown == null || _cachedMarkdownTitle != resolvedTitle) {
+      final Set<String> altTitlesSet = {};
+      if (titleMap["english"] != null &&
+          (titleMap["english"] as String).trim().isNotEmpty) {
+        altTitlesSet.add((titleMap["english"] as String).trim());
+      }
+      if (titleMap["romaji"] != null &&
+          (titleMap["romaji"] as String).trim().isNotEmpty) {
+        altTitlesSet.add((titleMap["romaji"] as String).trim());
+      }
+      if (titleMap["native"] != null &&
+          (titleMap["native"] as String).trim().isNotEmpty) {
+        altTitlesSet.add((titleMap["native"] as String).trim());
+      }
+      if (media["synonyms"] is List) {
+        for (var syn in (media["synonyms"] as List)) {
+          if (syn != null && syn.toString().trim().isNotEmpty) {
+            altTitlesSet.add(syn.toString().trim());
+          }
+        }
+      }
+      altTitlesSet.remove(resolvedTitle);
+
+      final String rawDesc = media["description"]?.toString() ?? "";
+      String fullDescMarkdown = _convertHtmlToMarkdown(rawDesc);
+
+      if (altTitlesSet.isNotEmpty) {
+        final String altTitlesFormatted = altTitlesSet.join(", ");
+        if (fullDescMarkdown.isNotEmpty) {
+          fullDescMarkdown +=
+              "\n\n**${context.l10n.alternativeTitles}:**\n$altTitlesFormatted";
+        } else {
+          fullDescMarkdown =
+              "**${context.l10n.alternativeTitles}:**\n$altTitlesFormatted";
+        }
+      }
+
+      _cachedMarkdownTitle = resolvedTitle;
+      _cachedMarkdown = fullDescMarkdown;
+    }
+
+    final fullDescMarkdown = _cachedMarkdown!;
+
+    return Container(
+      margin: const EdgeInsets.only(top: 20),
+      width: double.infinity,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            context.l10n.description,
+            style: const TextStyle(fontSize: 25, fontWeight: FontWeight.bold),
+          ),
+          fullDescMarkdown.isEmpty
+              ? Text(context.l10n.na)
+              : MarkdownBody(
+                  data: fullDescMarkdown,
+                  selectable: true,
+                  styleSheet: MarkdownStyleSheet.fromTheme(Theme.of(context))
+                      .copyWith(
+                        p: TextStyle(
+                          fontSize:
+                              Theme.of(
+                                context,
+                              ).textTheme.bodyMedium?.fontSize ??
+                              14,
+                        ),
+                      ),
+                  onTapLink: (text, href, title) async {
+                    if (href != null) {
+                      final uri = Uri.parse(href);
+                      try {
+                        await launchUrl(uri, mode: LaunchMode.platformDefault);
+                      } catch (_) {}
+                    }
+                  },
+                ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildGenresAndTagsSection(
+    BuildContext context,
+    List<dynamic> genres,
+    List<dynamic> tags,
+  ) {
+    final combined = genres + tags;
+    return Container(
+      margin: const EdgeInsets.only(top: 10),
+      width: double.infinity,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            context.l10n.genresAndTags,
+            style: const TextStyle(fontSize: 25, fontWeight: FontWeight.bold),
+          ),
+          SizedBox(
+            height: 60,
+            width: double.infinity,
+            child: ListView.builder(
+              key: PageStorageKey('genres_${widget.mediaId}'),
+              scrollDirection: Axis.horizontal,
+              itemCount: combined.length,
+              itemBuilder: (context, index) {
+                final item = combined[index].toString();
+                final bool isNA = item == context.l10n.na;
+                final bool isGenre = genres.contains(item);
+
+                return Padding(
+                  padding: const EdgeInsets.only(right: 8.0),
+                  child: GestureDetector(
+                    onLongPress: () {
+                      Clipboard.setData(ClipboardData(text: item));
+                      HapticFeedback.mediumImpact();
+                    },
+                    child: ActionChip(
+                      label: Text(item),
+                      onPressed: isNA
+                          ? null
+                          : () {
+                              final provider = Provider.of<StateProvider>(
+                                context,
+                                listen: false,
+                              );
+                              final Map filters = Map.of(
+                                widget.isAnime
+                                    ? provider.currentAnimeFilters
+                                    : provider.currentMangaFilters,
+                              );
+
+                              if (isGenre) {
+                                filters["selectedGenres"] = <String>{item};
+                                filters["selectedTags"] = <String>{};
+                              } else {
+                                filters["selectedGenres"] = <String>{};
+                                filters["selectedTags"] = <String>{item};
+                              }
+
+                              if (widget.isAnime) {
+                                provider.currentAnimeFilters = filters;
+                              } else {
+                                provider.currentMangaFilters = filters;
+                              }
+
+                              Navigator.of(context).push(
+                                MaterialPageRoute(
+                                  builder: (context) => SearchPage(
+                                    isAnime: widget.isAnime,
+                                    query: null,
+                                    genres: isGenre ? [item] : null,
+                                    tags: !isGenre ? [item] : null,
+                                  ),
+                                ),
+                              );
+                            },
+                    ),
+                  ),
+                );
+              },
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildLinksSection(BuildContext context, List externalLinks) {
+    return Container(
+      margin: const EdgeInsets.only(top: 10),
+      width: double.infinity,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            context.l10n.links,
+            style: const TextStyle(fontSize: 25, fontWeight: FontWeight.bold),
+          ),
+          const SizedBox(height: 10),
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: externalLinks.map<Widget>((link) {
+              final String site = link["site"]?.toString() ?? context.l10n.link;
+              final String? iconUrl = link["icon"]?.toString();
+              final String? url = link["url"]?.toString();
+
+              return Tooltip(
+                message: url ?? site,
+                child: ActionChip(
+                  elevation: 0,
+                  pressElevation: 0,
+                  side: BorderSide.none,
+                  backgroundColor: Theme.of(
+                    context,
+                  ).colorScheme.onInverseSurface,
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(10),
+                    side: BorderSide.none,
+                  ),
+                  materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                  avatar: _buildLinkIcon(iconUrl),
+                  label: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Text(
+                        site,
+                        style: const TextStyle(
+                          fontWeight: FontWeight.w600,
+                          fontSize: 13,
+                        ),
+                      ),
+                      const SizedBox(width: 6),
+                      Icon(
+                        Icons.open_in_new_rounded,
+                        size: 14,
+                        color: Theme.of(context).colorScheme.onSurfaceVariant,
+                      ),
+                    ],
+                  ),
+                  onPressed: () async {
+                    if (url != null && url.isNotEmpty) {
+                      final uri = Uri.tryParse(url);
+                      if (uri != null) {
+                        try {
+                          await launchUrl(
+                            uri,
+                            mode: LaunchMode.externalApplication,
+                          );
+                        } catch (_) {
+                          try {
+                            await launchUrl(
+                              uri,
+                              mode: LaunchMode.platformDefault,
+                            );
+                          } catch (_) {}
+                        }
+                      }
+                    }
+                  },
+                ),
+              );
+            }).toList(),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _MediaDetailsSummary extends StatefulWidget {
+  const _MediaDetailsSummary({
+    required this.media,
+    required this.isAnime,
+    required this.formatDate,
+    required this.formatSeason,
+  });
+
+  final Map media;
+  final bool isAnime;
+  final String Function(BuildContext, Map?, Map<int, String>) formatDate;
+  final String Function(BuildContext, String?, dynamic) formatSeason;
+
+  @override
+  State<_MediaDetailsSummary> createState() => _MediaDetailsSummaryState();
+}
+
+class _MediaDetailsSummaryState extends State<_MediaDetailsSummary> {
+  Timer? _countdownTimer;
+
+  @override
+  void initState() {
+    super.initState();
+    if (widget.isAnime && widget.media["nextAiringEpisode"] != null) {
+      _countdownTimer = Timer.periodic(const Duration(minutes: 1), (_) {
+        if (mounted) {
+          setState(() {});
+        }
+      });
+    }
+  }
+
+  @override
+  void dispose() {
+    _countdownTimer?.cancel();
+    super.dispose();
+  }
+
+  String _formatTimeRemaining(BuildContext context, int seconds) {
+    final int days = seconds ~/ 86400;
+    final int hours = (seconds % 86400) ~/ 3600;
+
+    final List<String> parts = [];
+    if (days > 0) {
+      parts.add(context.l10n.daysCount(days));
+    }
+    if (hours > 0) {
+      parts.add(context.l10n.hoursCount(hours));
+    }
+
+    if (parts.isEmpty) {
+      return context.l10n.lessThanAnHour;
+    }
+    return parts.join(" ");
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final media = widget.media;
+    final Map<int, String> months = {
       1: context.l10n.january,
       2: context.l10n.february,
       3: context.l10n.march,
@@ -296,663 +923,102 @@ class _DetailsPaneState extends State<DetailsPane>
       12: context.l10n.december,
     };
 
-    return FutureBuilder(
-      future: mediaData,
-      builder: (context, snapshot) {
-        if (snapshot.connectionState == ConnectionState.waiting) {
-          return const Center(child: CircularProgressIndicator.adaptive());
-        }
-        if (snapshot.hasError) {
-          return ErrorPage(
-            scaffold: false,
-            onReload: () {
-              setState(() {
-                mediaData = widget.isAnime
-                    ? getAnimeData(widget.mediaId)
-                    : getMangaData(widget.mediaId);
-              });
-            },
-          );
-        }
-        final Map data = snapshot.data!;
-        final List<dynamic> tags =
-            (data['data']['Media']['tags'] as List).isNotEmpty
-            ? (data['data']['Media']['tags'] as List)
-                  .map((tag) => tag['name'] as String)
-                  .toList()
-            : [context.l10n.na];
-        final List<dynamic> genres =
-            (data['data']['Media']['genres'] as List).isNotEmpty
-            ? data['data']['Media']['genres']
-            : [context.l10n.na];
-
-        final media = data["data"]["Media"];
-
-        final List<({String label, String? value})> detailsItems = [];
-        if (widget.isAnime && media["nextAiringEpisode"] != null) {
-          final nextEp = media["nextAiringEpisode"];
-          final airingAt = nextEp["airingAt"] as int;
-          final now = DateTime.now().millisecondsSinceEpoch ~/ 1000;
-          final secondsRemaining = airingAt - now;
-          if (secondsRemaining > 0) {
-            final formattedTime = _formatTimeRemaining(
-              context,
-              secondsRemaining,
-            );
-            final episode = nextEp["episode"];
-            detailsItems.add((
-              label: context.l10n.episodeIn(episode),
-              value: formattedTime,
-            ));
-          }
-        }
-        final meanScoreVal = media["meanScore"] != null
-            ? "${(media["meanScore"] as int) / 10}/10"
-            : context.l10n.na;
-        detailsItems.add((label: context.l10n.meanScore, value: meanScoreVal));
-
-        if (widget.isAnime) {
-          final studiosVal = (media["studios"]["nodes"] as List).isNotEmpty
-              ? media["studios"]["nodes"][0]["name"] as String
-              : context.l10n.na;
-          detailsItems.add((label: context.l10n.studios, value: studiosVal));
-        } else {
-          final authorVal = (media["staff"]["edges"] as List).isNotEmpty
-              ? media["staff"]["edges"][0]["node"]["name"]["full"] as String
-              : context.l10n.na;
-          detailsItems.add((label: context.l10n.author, value: authorVal));
-        }
-
-        final sourceVal = media["source"] != null
-            ? "${(media["source"] as String).substring(0, 1).toUpperCase()}${(media["source"] as String).substring(1).toLowerCase()}"
-                  .replaceAll("_", " ")
-            : context.l10n.na;
-        detailsItems.add((label: context.l10n.source, value: sourceVal));
-
-        final formatVal = media["format"] != null
-            ? media["format"] as String
-            : context.l10n.na;
-        detailsItems.add((label: context.l10n.format, value: formatVal));
-
-        if (widget.isAnime) {
-          final episodesVal = media["episodes"] != null
-              ? "${media["episodes"]}"
-              : context.l10n.na;
-          detailsItems.add((label: context.l10n.episodes, value: episodesVal));
-
-          final durationVal = media["duration"] != null
-              ? "${media["duration"]} ${context.l10n.mins}"
-              : context.l10n.na;
-          detailsItems.add((
-            label: context.l10n.episodeDuration,
-            value: durationVal,
-          ));
-        } else {
-          final chaptersVal = media["chapters"] != null
-              ? "${media["chapters"]}"
-              : context.l10n.na;
-          detailsItems.add((label: context.l10n.chapters, value: chaptersVal));
-        }
-
-        final statusVal = media["status"] != null
-            ? "${(media["status"] as String).substring(0, 1).toUpperCase()}${(media["status"] as String).substring(1).toLowerCase()}"
-            : context.l10n.na;
+    final List<({String label, String? value})> detailsItems = [];
+    if (widget.isAnime && media["nextAiringEpisode"] != null) {
+      final nextEp = media["nextAiringEpisode"];
+      final airingAt = nextEp["airingAt"] as int;
+      final now = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+      final secondsRemaining = airingAt - now;
+      if (secondsRemaining > 0) {
+        final formattedTime = _formatTimeRemaining(context, secondsRemaining);
+        final episode = nextEp["episode"];
         detailsItems.add((
-          label: context.l10n.status,
-          value: statusVal.replaceAll("_", " "),
+          label: context.l10n.episodeIn(episode),
+          value: formattedTime,
         ));
+      }
+    }
 
-        final startDateVal = _formatDate(
-          context,
-          media["startDate"] as Map?,
-          months,
-        );
-        detailsItems.add((label: context.l10n.startDate, value: startDateVal));
+    final meanScoreVal = media["meanScore"] != null
+        ? "${(media["meanScore"] as int) / 10}/10"
+        : context.l10n.na;
+    detailsItems.add((label: context.l10n.meanScore, value: meanScoreVal));
 
-        final endDateVal = _formatDate(
-          context,
-          media["endDate"] as Map?,
-          months,
-        );
-        detailsItems.add((label: context.l10n.endDate, value: endDateVal));
+    if (widget.isAnime) {
+      final studiosVal = (media["studios"]["nodes"] as List).isNotEmpty
+          ? media["studios"]["nodes"][0]["name"] as String
+          : context.l10n.na;
+      detailsItems.add((label: context.l10n.studios, value: studiosVal));
+    } else {
+      final authorVal = (media["staff"]["edges"] as List).isNotEmpty
+          ? media["staff"]["edges"][0]["node"]["name"]["full"] as String
+          : context.l10n.na;
+      detailsItems.add((label: context.l10n.author, value: authorVal));
+    }
 
-        if (widget.isAnime) {
-          final seasonYear = media["seasonYear"] ?? media["startDate"]?["year"];
-          final seasonVal = _formatSeason(
-            context,
-            media["season"] as String?,
-            seasonYear,
-          );
-          detailsItems.add((label: context.l10n.season, value: seasonVal));
-        }
-        return Container(
-          width: double.infinity,
-          margin: const EdgeInsets.only(top: 10, left: 20, right: 20),
-          child: Column(
-            children: [
-              Details(items: detailsItems),
-              Container(
-                margin: const EdgeInsets.only(top: 20),
-                width: double.infinity,
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      context.l10n.description,
-                      style: const TextStyle(
-                        fontSize: 25,
-                        fontWeight: FontWeight.bold,
-                      ),
-                    ),
-                    Builder(
-                      builder: (context) {
-                        final titleMap = media["title"] as Map? ?? {};
-                        final resolvedTitle = provider.resolveTitle(titleMap);
+    final sourceVal = media["source"] != null
+        ? "${(media["source"] as String).substring(0, 1).toUpperCase()}${(media["source"] as String).substring(1).toLowerCase()}"
+              .replaceAll("_", " ")
+        : context.l10n.na;
+    detailsItems.add((label: context.l10n.source, value: sourceVal));
 
-                        final Set<String> altTitlesSet = {};
-                        if (titleMap["english"] != null &&
-                            (titleMap["english"] as String).trim().isNotEmpty) {
-                          altTitlesSet.add(
-                            (titleMap["english"] as String).trim(),
-                          );
-                        }
-                        if (titleMap["romaji"] != null &&
-                            (titleMap["romaji"] as String).trim().isNotEmpty) {
-                          altTitlesSet.add(
-                            (titleMap["romaji"] as String).trim(),
-                          );
-                        }
-                        if (titleMap["native"] != null &&
-                            (titleMap["native"] as String).trim().isNotEmpty) {
-                          altTitlesSet.add(
-                            (titleMap["native"] as String).trim(),
-                          );
-                        }
-                        if (media["synonyms"] is List) {
-                          for (var syn in (media["synonyms"] as List)) {
-                            if (syn != null &&
-                                syn.toString().trim().isNotEmpty) {
-                              altTitlesSet.add(syn.toString().trim());
-                            }
-                          }
-                        }
-                        altTitlesSet.remove(resolvedTitle);
+    final formatVal = media["format"] != null
+        ? media["format"] as String
+        : context.l10n.na;
+    detailsItems.add((label: context.l10n.format, value: formatVal));
 
-                        String rawDesc = media["description"]?.toString() ?? "";
-                        String fullDescMarkdown = _convertHtmlToMarkdown(
-                          rawDesc,
-                        );
+    if (widget.isAnime) {
+      final episodesVal = media["episodes"] != null
+          ? "${media["episodes"]}"
+          : context.l10n.na;
+      detailsItems.add((label: context.l10n.episodes, value: episodesVal));
 
-                        if (altTitlesSet.isNotEmpty) {
-                          final String altTitlesFormatted = altTitlesSet.join(
-                            ", ",
-                          );
-                          if (fullDescMarkdown.isNotEmpty) {
-                            fullDescMarkdown +=
-                                "\n\n**${context.l10n.alternativeTitles}:**\n$altTitlesFormatted";
-                          } else {
-                            fullDescMarkdown =
-                                "**${context.l10n.alternativeTitles}:**\n$altTitlesFormatted";
-                          }
-                        }
+      final durationVal = media["duration"] != null
+          ? "${media["duration"]} ${context.l10n.mins}"
+          : context.l10n.na;
+      detailsItems.add((
+        label: context.l10n.episodeDuration,
+        value: durationVal,
+      ));
+    } else {
+      final chaptersVal = media["chapters"] != null
+          ? "${media["chapters"]}"
+          : context.l10n.na;
+      detailsItems.add((label: context.l10n.chapters, value: chaptersVal));
+    }
 
-                        if (fullDescMarkdown.isEmpty) {
-                          return Text(context.l10n.na);
-                        }
+    final statusVal = media["status"] != null
+        ? "${(media["status"] as String).substring(0, 1).toUpperCase()}${(media["status"] as String).substring(1).toLowerCase()}"
+        : context.l10n.na;
+    detailsItems.add((
+      label: context.l10n.status,
+      value: statusVal.replaceAll("_", " "),
+    ));
 
-                        return MarkdownBody(
-                          data: fullDescMarkdown,
-                          selectable: true,
-                          styleSheet:
-                              MarkdownStyleSheet.fromTheme(
-                                Theme.of(context),
-                              ).copyWith(
-                                p: TextStyle(
-                                  fontSize:
-                                      Theme.of(
-                                        context,
-                                      ).textTheme.bodyMedium?.fontSize ??
-                                      14,
-                                ),
-                              ),
-                          onTapLink: (text, href, title) async {
-                            if (href != null) {
-                              final uri = Uri.parse(href);
-                              try {
-                                await launchUrl(
-                                  uri,
-                                  mode: LaunchMode.platformDefault,
-                                );
-                              } catch (_) {}
-                            }
-                          },
-                        );
-                      },
-                    ),
-                  ],
-                ),
-              ),
-              Container(
-                margin: const EdgeInsets.only(top: 10),
-                width: double.infinity,
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      context.l10n.genresAndTags,
-                      style: const TextStyle(
-                        fontSize: 25,
-                        fontWeight: FontWeight.bold,
-                      ),
-                    ),
-                    SizedBox(
-                      height: 60,
-                      width: double.infinity,
-                      child: ListView.builder(
-                        scrollDirection: Axis.horizontal,
-                        itemCount: (genres + tags).length,
-                        itemBuilder: (context, index) {
-                          final item = (genres + tags)[index].toString();
-                          final bool isNA = item == context.l10n.na;
-                          final bool isGenre = genres.contains(item);
-
-                          return Padding(
-                            padding: const EdgeInsets.only(right: 8.0),
-                            child: GestureDetector(
-                              onLongPress: () {
-                                Clipboard.setData(ClipboardData(text: item));
-                                HapticFeedback.mediumImpact();
-                              },
-                              child: ActionChip(
-                                label: Text(item),
-                                onPressed: isNA
-                                    ? null
-                                    : () {
-                                        final provider =
-                                            Provider.of<StateProvider>(
-                                              context,
-                                              listen: false,
-                                            );
-                                        final Map filters = Map.of(
-                                          widget.isAnime
-                                              ? provider.currentAnimeFilters
-                                              : provider.currentMangaFilters,
-                                        );
-
-                                        if (isGenre) {
-                                          filters["selectedGenres"] = <String>{
-                                            item,
-                                          };
-                                          filters["selectedTags"] = <String>{};
-                                        } else {
-                                          filters["selectedGenres"] =
-                                              <String>{};
-                                          filters["selectedTags"] = <String>{
-                                            item,
-                                          };
-                                        }
-
-                                        if (widget.isAnime) {
-                                          provider.currentAnimeFilters =
-                                              filters;
-                                        } else {
-                                          provider.currentMangaFilters =
-                                              filters;
-                                        }
-
-                                        Navigator.of(context).push(
-                                          MaterialPageRoute(
-                                            builder: (context) => SearchPage(
-                                              isAnime: widget.isAnime,
-                                              query: null,
-                                              genres: isGenre ? [item] : null,
-                                              tags: !isGenre ? [item] : null,
-                                            ),
-                                          ),
-                                        );
-                                      },
-                              ),
-                            ),
-                          );
-                        },
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-              PaginatedHorizontalList(
-                title: context.l10n.characters,
-                initialItems:
-                    (media["characters"]?["characters"] as List?) ?? [],
-                initialHasNextPage:
-                    media["characters"]?["pageInfo"]?["hasNextPage"] as bool? ??
-                    false,
-                loadPage: (page) => getMediaCharacters(widget.mediaId, page),
-                extractItems: (data) =>
-                    data["data"]?["Media"]?["characters"]?["characters"]
-                        as List? ??
-                    [],
-                extractHasNext: (data) =>
-                    data["data"]?["Media"]?["characters"]?["pageInfo"]?["hasNextPage"]
-                        as bool? ??
-                    false,
-                calculateHeight: (context, items) => _calculateListHeight(
-                  context,
-                  items,
-                  getTitle: (item) => item["node"]?["name"]?["full"] ?? "",
-                  getState: (item) => item["role"] as String?,
-                ),
-                itemBuilder: (context, item, isFirst, isLast, cardHeight) {
-                  return Padding(
-                    padding: EdgeInsets.only(
-                      left: isFirst ? 0 : 1,
-                      right: isLast ? 0 : 1,
-                    ),
-                    child: ItemCard(
-                      cardHeight: cardHeight,
-                      title: item["node"]["name"]["full"],
-                      image: item["node"]["image"]["large"],
-                      id: item["node"]["id"],
-                      type: "character",
-                      state: item["role"],
-                      margin: EdgeInsets.only(
-                        left: isFirst ? 0 : 4,
-                        right: isLast ? 0 : 4,
-                        top: 4,
-                        bottom: 4,
-                      ),
-                    ),
-                  );
-                },
-              ),
-              (media["relations"]["edges"] as List).isNotEmpty
-                  ? Builder(
-                      builder: (context) {
-                        final relationsList =
-                            media["relations"]["edges"] as List;
-                        final double listHeight = _calculateListHeight(
-                          context,
-                          relationsList,
-                          getTitle: (item) => provider.resolveTitle(
-                            item["node"]?["title"] as Map?,
-                          ),
-                          getState: (item) => item["relationType"] as String?,
-                        );
-                        return Container(
-                          margin: const EdgeInsets.only(top: 14),
-                          width: double.infinity,
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Text(
-                                context.l10n.relations,
-                                style: const TextStyle(
-                                  fontSize: 25,
-                                  fontWeight: FontWeight.bold,
-                                ),
-                              ),
-                              Container(
-                                margin: const EdgeInsets.only(top: 10),
-                                height: listHeight,
-                                width: double.infinity,
-                                child: ListView.builder(
-                                  scrollDirection: Axis.horizontal,
-                                  itemCount: relationsList.length,
-                                  itemBuilder: (context, index) {
-                                    final isFirst = index == 0;
-                                    final isLast =
-                                        index == relationsList.length - 1;
-                                    return Padding(
-                                      padding: EdgeInsets.only(
-                                        left: isFirst ? 0 : 1,
-                                        right: isLast ? 0 : 1,
-                                      ),
-                                      child: ItemCard(
-                                        cardHeight: listHeight,
-                                        id: relationsList[index]["node"]["id"],
-                                        type:
-                                            relationsList[index]["node"]["type"]
-                                                .toString()
-                                                .toLowerCase(),
-                                        title: provider.resolveTitle(
-                                          relationsList[index]["node"]["title"]
-                                              as Map?,
-                                        ),
-                                        image:
-                                            relationsList[index]["node"]["coverImage"]["extraLarge"],
-                                        state:
-                                            relationsList[index]["relationType"],
-                                        mediaListEntry:
-                                            relationsList[index]["node"]["mediaListEntry"]
-                                                as Map?,
-                                        listDataPreloaded: true,
-                                        margin: EdgeInsets.only(
-                                          left: isFirst ? 0 : 4,
-                                          right: isLast ? 0 : 4,
-                                          top: 4,
-                                          bottom: 4,
-                                        ),
-                                      ),
-                                    );
-                                  },
-                                ),
-                              ),
-                            ],
-                          ),
-                        );
-                      },
-                    )
-                  : Container(),
-              PaginatedHorizontalList(
-                topMargin: 14.0,
-                title: context.l10n.staff,
-                initialItems: (media["staff"]?["edges"] as List?) ?? [],
-                initialHasNextPage:
-                    media["staff"]?["pageInfo"]?["hasNextPage"] as bool? ??
-                    false,
-                loadPage: (page) => getMediaStaff(widget.mediaId, page),
-                extractItems: (data) =>
-                    data["data"]?["Media"]?["staff"]?["edges"] as List? ?? [],
-                extractHasNext: (data) =>
-                    data["data"]?["Media"]?["staff"]?["pageInfo"]?["hasNextPage"]
-                        as bool? ??
-                    false,
-                calculateHeight: (context, items) => _calculateListHeight(
-                  context,
-                  items,
-                  getTitle: (item) => item["node"]?["name"]?["full"] ?? "",
-                  getState: (item) => item["role"] as String?,
-                ),
-                itemBuilder: (context, item, isFirst, isLast, cardHeight) {
-                  return Padding(
-                    padding: EdgeInsets.only(
-                      left: isFirst ? 0 : 1,
-                      right: isLast ? 0 : 1,
-                    ),
-                    child: ItemCard(
-                      cardHeight: cardHeight,
-                      id: item["node"]["id"],
-                      type: "staff",
-                      title: (item["node"]["name"]["full"] as String),
-                      image: item["node"]["image"]["large"],
-                      state: (item["role"] as String),
-                      margin: EdgeInsets.only(
-                        left: isFirst ? 0 : 4,
-                        right: isLast ? 0 : 4,
-                        top: 4,
-                        bottom: 4,
-                      ),
-                    ),
-                  );
-                },
-              ),
-              PaginatedHorizontalList(
-                topMargin: 14.0,
-                title: context.l10n.recommendations,
-                initialItems:
-                    ((media["recommendations"]?["edges"] as List?) ?? [])
-                        .where((e) => e["node"]?["media"] != null)
-                        .toList(),
-                initialHasNextPage:
-                    media["recommendations"]?["pageInfo"]?["hasNextPage"]
-                        as bool? ??
-                    false,
-                loadPage: (page) =>
-                    getMediaRecommendations(widget.mediaId, page),
-                extractItems: (data) {
-                  final edges =
-                      data["data"]?["Media"]?["recommendations"]?["edges"]
-                          as List? ??
-                      [];
-                  return edges
-                      .where((e) => e["node"]?["media"] != null)
-                      .toList();
-                },
-                extractHasNext: (data) =>
-                    data["data"]?["Media"]?["recommendations"]?["pageInfo"]?["hasNextPage"]
-                        as bool? ??
-                    false,
-                calculateHeight: (context, items) => _calculateListHeight(
-                  context,
-                  items,
-                  getTitle: (item) => provider.resolveTitle(
-                    item["node"]?["media"]?["title"] as Map?,
-                  ),
-                  getState: null,
-                ),
-                itemBuilder: (context, item, isFirst, isLast, cardHeight) {
-                  final nodeMedia = item["node"]["media"];
-                  return Padding(
-                    padding: EdgeInsets.only(
-                      left: isFirst ? 0 : 1,
-                      right: isLast ? 0 : 1,
-                    ),
-                    child: ItemCard(
-                      cardHeight: cardHeight,
-                      id: nodeMedia["id"],
-                      type: (nodeMedia["type"] as String).toLowerCase(),
-                      title: provider.resolveTitle(nodeMedia["title"] as Map?),
-                      image: nodeMedia["coverImage"]["extraLarge"],
-                      mediaListEntry: nodeMedia["mediaListEntry"] as Map?,
-                      listDataPreloaded: true,
-                      margin: EdgeInsets.only(
-                        left: isFirst ? 0 : 4,
-                        right: isLast ? 0 : 4,
-                        top: 4,
-                        bottom: 4,
-                      ),
-                    ),
-                  );
-                },
-              ),
-              Builder(
-                builder: (context) {
-                  final externalLinks = (media["externalLinks"] as List? ?? [])
-                      .where(
-                        (link) =>
-                            link != null &&
-                            link["url"] != null &&
-                            link["url"].toString().isNotEmpty &&
-                            link["isDisabled"] != true,
-                      )
-                      .toList();
-
-                  if (externalLinks.isEmpty) {
-                    return const SizedBox.shrink();
-                  }
-
-                  return Container(
-                    margin: const EdgeInsets.only(top: 10, bottom: 20),
-                    width: double.infinity,
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          context.l10n.links,
-                          style: const TextStyle(
-                            fontSize: 25,
-                            fontWeight: FontWeight.bold,
-                          ),
-                        ),
-                        const SizedBox(height: 10),
-                        Wrap(
-                          spacing: 8,
-                          runSpacing: 8,
-                          children: externalLinks.map<Widget>((link) {
-                            final String site =
-                                link["site"]?.toString() ?? context.l10n.link;
-                            final String? iconUrl = link["icon"]?.toString();
-                            final String? url = link["url"]?.toString();
-
-                            return Tooltip(
-                              message: url ?? site,
-                              child: ActionChip(
-                                elevation: 0,
-                                pressElevation: 0,
-                                side: BorderSide.none,
-                                backgroundColor: Theme.of(
-                                  context,
-                                ).colorScheme.onInverseSurface,
-                                shape: RoundedRectangleBorder(
-                                  borderRadius: BorderRadius.circular(10),
-                                  side: BorderSide.none,
-                                ),
-                                materialTapTargetSize:
-                                    MaterialTapTargetSize.shrinkWrap,
-                                avatar: _buildLinkIcon(iconUrl),
-                                label: Row(
-                                  mainAxisSize: MainAxisSize.min,
-                                  children: [
-                                    Text(
-                                      site,
-                                      style: const TextStyle(
-                                        fontWeight: FontWeight.w600,
-                                        fontSize: 13,
-                                      ),
-                                    ),
-                                    const SizedBox(width: 6),
-                                    Icon(
-                                      Icons.open_in_new_rounded,
-                                      size: 14,
-                                      color: Theme.of(
-                                        context,
-                                      ).colorScheme.onSurfaceVariant,
-                                    ),
-                                  ],
-                                ),
-                                onPressed: () async {
-                                  if (url != null && url.isNotEmpty) {
-                                    final uri = Uri.tryParse(url);
-                                    if (uri != null) {
-                                      try {
-                                        await launchUrl(
-                                          uri,
-                                          mode: LaunchMode.externalApplication,
-                                        );
-                                      } catch (_) {
-                                        try {
-                                          await launchUrl(
-                                            uri,
-                                            mode: LaunchMode.platformDefault,
-                                          );
-                                        } catch (_) {}
-                                      }
-                                    }
-                                  }
-                                },
-                              ),
-                            );
-                          }).toList(),
-                        ),
-                      ],
-                    ),
-                  );
-                },
-              ),
-            ],
-          ),
-        );
-      },
+    final startDateVal = widget.formatDate(
+      context,
+      media["startDate"] as Map?,
+      months,
     );
+    detailsItems.add((label: context.l10n.startDate, value: startDateVal));
+
+    final endDateVal = widget.formatDate(
+      context,
+      media["endDate"] as Map?,
+      months,
+    );
+    detailsItems.add((label: context.l10n.endDate, value: endDateVal));
+
+    if (widget.isAnime) {
+      final seasonYear = media["seasonYear"] ?? media["startDate"]?["year"];
+      final seasonVal = widget.formatSeason(
+        context,
+        media["season"] as String?,
+        seasonYear,
+      );
+      detailsItems.add((label: context.l10n.season, value: seasonVal));
+    }
+
+    return Details(items: detailsItems);
   }
 }
