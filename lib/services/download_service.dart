@@ -202,7 +202,7 @@ class DownloadService extends ChangeNotifier {
     return false;
   }
 
-  static Uint8List stripFakeHeaders(Uint8List data) {
+  static Uint8List stripFakeHeaders(Uint8List data, {bool allowTsScan = true}) {
     if (data.length < 188) return data;
     if (data[0] == 0x47) return data;
 
@@ -214,10 +214,20 @@ class DownloadService extends ChangeNotifier {
         return data;
       }
       final brand = utf8.decode(data.sublist(4, 8), allowMalformed: true);
-      if (brand == 'ftyp' || brand == 'moov' || brand == 'styp') {
+      if (brand == 'ftyp' ||
+          brand == 'moov' ||
+          brand == 'styp' ||
+          brand == 'moof' ||
+          brand == 'sidx' ||
+          brand == 'emsg' ||
+          brand == 'mdat' ||
+          brand == 'free' ||
+          brand == 'wide') {
         return data;
       }
     }
+
+    if (!allowTsScan) return data;
 
     for (int i = 0; i <= data.length - 376; i++) {
       if (data[i] == 0x47 && data[i + 188] == 0x47) {
@@ -292,6 +302,7 @@ class DownloadService extends ChangeNotifier {
   final Map<String, String> _activeVideoStreamUrls = {};
   final Map<String, Map<String, String>> _activeHeaders = {};
   final Map<String, List<dynamic>> _activeSubtitles = {};
+  final Map<String, List<dynamic>> _activeAudios = {};
   final Map<String, List<dynamic>> _activePages = {};
 
   bool isPaused(String url) => _pausedDownloads.contains(url);
@@ -403,6 +414,7 @@ class DownloadService extends ChangeNotifier {
         'videoStreamUrl': _activeVideoStreamUrls[url],
         'headers': _activeHeaders[url],
         'subtitles': _activeSubtitles[url],
+        'audios': _activeAudios[url],
         'pages': _activePages[url],
       };
     }
@@ -421,6 +433,7 @@ class DownloadService extends ChangeNotifier {
     String? videoStreamUrl,
     Map<String, String>? headers,
     List<dynamic>? subtitles,
+    List<dynamic>? audios,
     List<dynamic>? pages,
   }) {
     _activeDownloads[url] = 0.0;
@@ -435,6 +448,11 @@ class DownloadService extends ChangeNotifier {
     if (headers != null) _activeHeaders[url] = headers;
     if (subtitles != null) {
       _activeSubtitles[url] = subtitles
+          .map((e) => {'file': e.file, 'label': e.label})
+          .toList();
+    }
+    if (audios != null) {
+      _activeAudios[url] = audios
           .map((e) => {'file': e.file, 'label': e.label})
           .toList();
     }
@@ -492,6 +510,15 @@ class DownloadService extends ChangeNotifier {
                   ExtSubtitle(file: e['file'] ?? '', label: e['label'] ?? ''),
             )
             .toList();
+        final audiosList = _activeAudios[url]
+            ?.map(
+              (e) => ExtAudio(
+                file: e['file']?.toString() ?? '',
+                label: e['label']?.toString() ?? 'Audio',
+              ),
+            )
+            .where((a) => a.file.isNotEmpty)
+            .toList();
         startAnimeDownload(
           mediaId: _activeMediaIds[url] ?? 0,
           malId: _activeMalIds[url],
@@ -503,6 +530,7 @@ class DownloadService extends ChangeNotifier {
           headers: _activeHeaders[url] ?? {},
           rootPath: _activeRootPaths[url] ?? '',
           subtitles: subsList,
+          audios: audiosList,
         );
       }
     } else {
@@ -531,6 +559,7 @@ class DownloadService extends ChangeNotifier {
     _activeVideoStreamUrls.remove(url);
     _activeHeaders.remove(url);
     _activeSubtitles.remove(url);
+    _activeAudios.remove(url);
     _activePages.remove(url);
     _pausedDownloads.remove(url);
     _dismissNotification(url);
@@ -633,6 +662,9 @@ class DownloadService extends ChangeNotifier {
           }
           if (data['subtitles'] != null) {
             _activeSubtitles[url] = data['subtitles'];
+          }
+          if (data['audios'] != null) {
+            _activeAudios[url] = data['audios'];
           }
           if (data['pages'] != null) {
             _activePages[url] = data['pages'];
@@ -824,6 +856,7 @@ class DownloadService extends ChangeNotifier {
     required Map<String, String> headers,
     String? rootPath,
     List<ExtSubtitle>? subtitles,
+    List<ExtAudio>? audios,
     double? episodeNumber,
   }) async {
     final effectiveRootPath = (rootPath != null && rootPath.isNotEmpty)
@@ -842,6 +875,7 @@ class DownloadService extends ChangeNotifier {
       videoStreamUrl: videoStreamUrl,
       headers: headers,
       subtitles: subtitles,
+      audios: audios,
     );
 
     String fileDest = '';
@@ -981,6 +1015,9 @@ class DownloadService extends ChangeNotifier {
         }
       }
 
+      final List<ExtAudio> audioTracksToDownload = List<ExtAudio>.from(
+        audios ?? const [],
+      );
       final response = await streamWithRedirects(
         videoStreamUrl,
         headers,
@@ -991,336 +1028,31 @@ class DownloadService extends ChangeNotifier {
         throw Exception('Server returned status code ${response.statusCode}');
       }
 
-      final playlistBytes = await response.stream.toBytes().timeout(
-        _downloadTimeout,
-      );
-      if (_isHtmlOrJsonPayload(playlistBytes, response.headers)) {
+      final peek = await _peekResponseHead(response, videoStreamUrl);
+      if (_isHtmlOrJsonPayload(peek.headBytes, response.headers)) {
         throw Exception(
           'Failed to download video stream: Server returned HTML error page instead of video payload.',
         );
       }
 
-      final playlistText = utf8.decode(playlistBytes, allowMalformed: true);
-      final contentType = response.headers['content-type']?.toLowerCase() ?? '';
-      final isHls =
-          videoStreamUrl.contains('.m3u8') ||
-          contentType.contains('mpegurl') ||
-          contentType.contains('application/x-mpegurl') ||
-          playlistText.contains('#EXTM3U');
-
-      if (isHls) {
-        if (fileDest.endsWith('.mp4')) {
-          fileDest = '$videoNameWithoutExt.ts';
-        }
-
-        try {
-          var playlistContent = playlistText;
-          var mediaPlaylistUrl = videoStreamUrl;
-
-          var lines = playlistContent.split('\n');
-          bool isMaster = lines.any(
-            (line) => line.trim().startsWith('#EXT-X-STREAM-INF'),
-          );
-
-          if (isMaster) {
-            String? bestSubUrl;
-            int maxResolution = -1;
-            for (int i = 0; i < lines.length; i++) {
-              final line = lines[i].trim();
-              if (line.startsWith('#EXT-X-STREAM-INF')) {
-                var resWidth = 0;
-                final resMatch = RegExp(
-                  r'RESOLUTION=(\d+)x(\d+)',
-                ).firstMatch(line);
-                if (resMatch != null) {
-                  resWidth = int.tryParse(resMatch.group(1) ?? '0') ?? 0;
-                }
-                var urlLine = '';
-                for (int j = i + 1; j < lines.length; j++) {
-                  final l = lines[j].trim();
-                  if (l.isNotEmpty && !l.startsWith('#')) {
-                    urlLine = l;
-                    break;
-                  }
-                }
-                if (urlLine.isNotEmpty) {
-                  final absUrl = Uri.parse(
-                    mediaPlaylistUrl,
-                  ).resolve(urlLine).toString();
-                  if (resWidth > maxResolution) {
-                    maxResolution = resWidth;
-                    bestSubUrl = absUrl;
-                  }
-                }
-              }
-            }
-            if (bestSubUrl != null) {
-              mediaPlaylistUrl = bestSubUrl;
-              final subResponse = await sendWithRedirects(
-                mediaPlaylistUrl,
-                headers,
-                client: client,
-              );
-              if (subResponse.statusCode != 200) {
-                throw Exception(
-                  'Failed to fetch HLS sub-playlist: HTTP ${subResponse.statusCode}',
-                );
-              }
-              if (_isHtmlOrJsonPayload(
-                subResponse.bodyBytes,
-                subResponse.headers,
-              )) {
-                throw Exception(
-                  'Failed to fetch HLS sub-playlist: Server returned HTML error page.',
-                );
-              }
-              playlistContent = subResponse.body;
-              lines = playlistContent.split('\n');
-            }
-          }
-
-          int mediaSequence = 1;
-          for (final line in lines) {
-            final trimmed = line.trim();
-            if (trimmed.startsWith('#EXT-X-MEDIA-SEQUENCE:')) {
-              final seqMatch = RegExp(
-                r'#EXT-X-MEDIA-SEQUENCE:\s*(\d+)',
-              ).firstMatch(trimmed);
-              if (seqMatch != null) {
-                mediaSequence = int.tryParse(seqMatch.group(1) ?? '1') ?? 1;
-              }
-            }
-          }
-
-          Uint8List? aesKeyBytes;
-          Uint8List? aesIvBytes;
-
-          for (final line in lines) {
-            final trimmed = line.trim();
-            if (trimmed.startsWith('#EXT-X-KEY')) {
-              final body = trimmed.substring(trimmed.indexOf(':') + 1);
-              final keyAttrs = <String, String>{};
-              final attrRegExp = RegExp(
-                r'([A-Z0-9\-]+)=(?:"([^"]*)"|([^,]+))',
-                caseSensitive: false,
-              );
-              for (final match in attrRegExp.allMatches(body)) {
-                final k = match.group(1)!.toUpperCase();
-                final v = match.group(2) ?? match.group(3) ?? '';
-                keyAttrs[k] = v;
-              }
-
-              final method = keyAttrs['METHOD']?.toUpperCase();
-              if (method == 'AES-128') {
-                final keyUriStr = keyAttrs['URI'];
-                final ivStr = keyAttrs['IV'];
-
-                if (keyUriStr != null && keyUriStr.isNotEmpty) {
-                  final resolvedKeyUrl = Uri.parse(
-                    mediaPlaylistUrl,
-                  ).resolve(keyUriStr).toString();
-                  try {
-                    final keyHeaders = Map<String, String>.from(headers);
-                    final keyResponse = await sendWithRedirects(
-                      resolvedKeyUrl,
-                      keyHeaders,
-                      client: client,
-                    );
-                    if (keyResponse.statusCode == 200) {
-                      aesKeyBytes = keyResponse.bodyBytes;
-                    } else {
-                      debugPrint(
-                        '[DOWNLOAD HLS KEY ERROR] Status ${keyResponse.statusCode}',
-                      );
-                    }
-                  } catch (e) {
-                    debugPrint(
-                      '[DOWNLOAD HLS KEY ERROR] Failed to fetch key: $e',
-                    );
-                  }
-                }
-
-                if (ivStr != null && ivStr.isNotEmpty) {
-                  try {
-                    final cleanHex = ivStr
-                        .replaceAll('0x', '')
-                        .replaceAll('0X', '');
-                    aesIvBytes = Uint8List.fromList(hex.decode(cleanHex));
-                  } catch (e) {
-                    debugPrint('[DOWNLOAD HLS IV PARSE ERROR] $e');
-                  }
-                }
-              }
-            }
-          }
-
-          final segmentUrls = <String>[];
-          for (final line in lines) {
-            final trimmed = line.trim();
-            if (trimmed.isNotEmpty && !trimmed.startsWith('#')) {
-              segmentUrls.add(
-                Uri.parse(mediaPlaylistUrl).resolve(trimmed).toString(),
-              );
-            }
-          }
-
-          final totalSegments = segmentUrls.length;
-
-          if (totalSegments == 0) {
-            throw Exception('No HLS video segments found in playlist.');
-          }
-
-          final tempDirPath = '$showPath/temp_$sanitizedEpName';
-          final tempDir = Directory(tempDirPath);
-          if (!await tempDir.exists()) {
-            await tempDir.create(recursive: true);
-          }
-
-          try {
-            for (int i = 0; i < totalSegments; i++) {
-              while (_pausedDownloads.contains(episodeUrl)) {
-                await Future.delayed(const Duration(milliseconds: 500));
-                if (!_activeDownloads.containsKey(episodeUrl)) {
-                  throw Exception('Cancelled by user.');
-                }
-              }
-              if (!_activeDownloads.containsKey(episodeUrl)) {
-                throw Exception('Cancelled by user.');
-              }
-              final segmentUrl = segmentUrls[i];
-              final segmentFile = File('$tempDirPath/TS_$i.ts');
-
-              if (!await segmentFile.exists()) {
-                final segmentHeaders = Map<String, String>.from(headers);
-                if (!segmentHeaders.containsKey('Referer') &&
-                    !segmentHeaders.containsKey('referer')) {
-                  segmentHeaders['Referer'] = mediaPlaylistUrl;
-                }
-
-                http.Response? segResponse;
-                int segAttempts = 0;
-                dynamic lastSegErr;
-
-                while (segAttempts < 3) {
-                  try {
-                    segAttempts++;
-                    segResponse = await sendWithRedirects(
-                      segmentUrl,
-                      segmentHeaders,
-                      client: client,
-                    );
-                    if (segResponse.statusCode >= 200 &&
-                        segResponse.statusCode < 300) {
-                      break;
-                    }
-                    lastSegErr = 'HTTP ${segResponse.statusCode}';
-                  } catch (e) {
-                    lastSegErr = e;
-                    if (segAttempts >= 3) rethrow;
-                  }
-                }
-
-                if (segResponse == null ||
-                    segResponse.statusCode < 200 ||
-                    segResponse.statusCode >= 300) {
-                  throw Exception(
-                    'Failed to download segment $i after 3 attempts: $lastSegErr',
-                  );
-                }
-
-                if (_isHtmlOrJsonPayload(
-                  segResponse.bodyBytes,
-                  segResponse.headers,
-                )) {
-                  throw Exception(
-                    'Failed to download segment $i: Server returned HTML error page instead of video segment.',
-                  );
-                }
-
-                Uint8List finalSegmentData = segResponse.bodyBytes;
-
-                if (aesKeyBytes != null) {
-                  try {
-                    Uint8List iv = Uint8List(16);
-                    if (aesIvBytes != null && aesIvBytes.length == 16) {
-                      iv = Uint8List.fromList(aesIvBytes);
-                    } else {
-                      final seqNum = mediaSequence + i;
-                      ByteData.view(
-                        iv.buffer,
-                      ).setUint32(12, seqNum, Endian.big);
-                    }
-                    final encrypter = encrypt.Encrypter(
-                      encrypt.AES(
-                        encrypt.Key(aesKeyBytes),
-                        mode: encrypt.AESMode.cbc,
-                        padding: null,
-                      ),
-                    );
-                    finalSegmentData = Uint8List.fromList(
-                      encrypter.decryptBytes(
-                        encrypt.Encrypted(segResponse.bodyBytes),
-                        iv: encrypt.IV(iv),
-                      ),
-                    );
-                  } catch (e) {
-                    throw Exception('Failed to decrypt segment $i: $e');
-                  }
-                }
-
-                finalSegmentData = stripFakeHeaders(finalSegmentData);
-
-                await segmentFile.writeAsBytes(finalSegmentData);
-                _downloadedBytes[episodeUrl] =
-                    (_downloadedBytes[episodeUrl] ?? 0) +
-                    finalSegmentData.length;
-              }
-
-              if (!_activeDownloads.containsKey(episodeUrl)) {
-                throw Exception('Cancelled by user.');
-              }
-
-              final progress = (i + 1) / totalSegments;
-              _activeDownloads[episodeUrl] = progress;
-              _updateNotificationProgress(
-                episodeUrl,
-                '$mediaTitle - $episodeName',
-                progress,
-              );
-              notifyListeners();
-            }
-
-            final outFile = File(fileDest);
-            final outSink = outFile.openWrite();
-            try {
-              for (int i = 0; i < totalSegments; i++) {
-                final segmentFile = File('$tempDirPath/TS_$i.ts');
-                if (await segmentFile.exists()) {
-                  final inStream = segmentFile.openRead();
-                  await outSink.addStream(inStream);
-                }
-              }
-            } finally {
-              await outSink.close();
-            }
-
-            if (await tempDir.exists()) {
-              await tempDir.delete(recursive: true);
-            }
-          } catch (e) {
-            try {
-              if (await tempDir.exists()) {
-                await tempDir.delete(recursive: true);
-              }
-              final mainFile = File(fileDest);
-              if (await mainFile.exists()) {
-                await mainFile.delete();
-              }
-            } catch (_) {}
-            rethrow;
-          }
-        } finally {
-          client.close();
+      if (peek.isHls) {
+        final playlistText = utf8.decode(peek.headBytes, allowMalformed: true);
+        final hlsResult = await _downloadHlsToFile(
+          episodeUrl: episodeUrl,
+          mediaTitle: mediaTitle,
+          episodeName: episodeName,
+          playlistUrl: videoStreamUrl,
+          initialPlaylistText: playlistText,
+          headers: headers,
+          client: client,
+          baseOutputPathWithoutExt: videoNameWithoutExt,
+          tempDirPath: '$showPath/temp_$sanitizedEpName',
+          reportProgress: true,
+        );
+        fileDest = hlsResult.outputPath;
+        if (audioTracksToDownload.isEmpty &&
+            hlsResult.masterAudioTracks.isNotEmpty) {
+          audioTracksToDownload.addAll(hlsResult.masterAudioTracks);
         }
       } else {
         final file = File(fileDest);
@@ -1336,38 +1068,48 @@ class DownloadService extends ChangeNotifier {
           }
         }
 
-        final mp4Response = downloadedBytes > 0
+        final http.StreamedResponse? resumedResponse = downloadedBytes > 0
             ? await streamWithRedirects(
                 videoStreamUrl,
                 requestHeaders,
                 client: client,
               )
-            : response;
+            : null;
 
-        if (downloadedBytes > 0) {
-          if (mp4Response.statusCode == 200) {
+        if (downloadedBytes > 0 && resumedResponse != null) {
+          if (resumedResponse.statusCode == 200) {
             downloadedBytes = 0;
             mode = FileMode.write;
-          } else if (mp4Response.statusCode != 206) {
+          } else if (resumedResponse.statusCode != 206) {
             throw Exception(
-              'Server returned status code ${mp4Response.statusCode}',
+              'Server returned status code ${resumedResponse.statusCode}',
             );
           }
         }
 
-        final contentLength =
-            (mp4Response.contentLength ?? 0) + downloadedBytes;
+        final activeContentLength =
+            resumedResponse?.contentLength ?? response.contentLength ?? 0;
+        final contentLength = activeContentLength + downloadedBytes;
+        final bool usingInitialResponse = resumedResponse == null;
+        if (!usingInitialResponse && peek.remainingStream != null) {
+          unawaited(peek.remainingStream!.listen((_) {}).cancel());
+        }
         final sink = file.openWrite(mode: mode);
 
-        if (downloadedBytes == 0 && playlistBytes.isNotEmpty) {
-          sink.add(playlistBytes);
-          downloadedBytes += playlistBytes.length;
+        if (usingInitialResponse && peek.headBytes.isNotEmpty) {
+          sink.add(peek.headBytes);
+          downloadedBytes += peek.headBytes.length;
+          _downloadedBytes[episodeUrl] = downloadedBytes;
         }
+
+        final Stream<List<int>> bodyStream = resumedResponse != null
+            ? resumedResponse.stream
+            : (peek.remainingStream ?? const Stream<List<int>>.empty());
 
         final Completer<void> completer = Completer<void>();
         late StreamSubscription subscription;
 
-        subscription = mp4Response.stream.listen(
+        subscription = bodyStream.listen(
           (chunk) {
             if (!_activeDownloads.containsKey(episodeUrl)) {
               return;
@@ -1376,7 +1118,10 @@ class DownloadService extends ChangeNotifier {
             downloadedBytes += chunk.length;
             _downloadedBytes[episodeUrl] = downloadedBytes;
             if (contentLength > 0) {
-              final progress = downloadedBytes / contentLength;
+              final progress = (downloadedBytes / contentLength).clamp(
+                0.0,
+                1.0,
+              );
               _activeDownloads[episodeUrl] = progress;
               _updateNotificationProgress(
                 episodeUrl,
@@ -1421,6 +1166,18 @@ class DownloadService extends ChangeNotifier {
         );
       }
 
+      if (audioTracksToDownload.isNotEmpty) {
+        await _downloadExternalAudioTracks(
+          episodeUrl: episodeUrl,
+          audioTracks: audioTracksToDownload,
+          headers: headers,
+          client: client,
+          videoNameWithoutExt: videoNameWithoutExt,
+          tempBaseDirPath: showPath,
+          sanitizedEpName: sanitizedEpName,
+        );
+      }
+
       final item = DownloadItem(
         url: episodeUrl,
         name: episodeName,
@@ -1457,34 +1214,8 @@ class DownloadService extends ChangeNotifier {
           if (await file.exists()) {
             await file.delete();
           }
-          final videoNameWithoutExt = fileDest.substring(
-            0,
-            fileDest.lastIndexOf('.'),
-          );
-          final jsonFile = File('$videoNameWithoutExt.json');
-          if (await jsonFile.exists()) {
-            await jsonFile.delete();
-          }
-          final parentDir = file.parent;
-          final subsExtensions = ['.srt', '.vtt', '.ass', '.ssa'];
-          if (await parentDir.exists()) {
-            final parentEntities = parentDir.listSync();
-            for (final entity in parentEntities) {
-              if (entity is File) {
-                final pathLower = entity.path.toLowerCase();
-                if (subsExtensions.any((ext) => pathLower.endsWith(ext))) {
-                  final subNameWithoutExt = entity.path.substring(
-                    0,
-                    entity.path.lastIndexOf('.'),
-                  );
-                  if (subNameWithoutExt.toLowerCase().startsWith(
-                    videoNameWithoutExt.toLowerCase(),
-                  )) {
-                    await entity.delete();
-                  }
-                }
-              }
-            }
+          if (fileDest.isNotEmpty) {
+            await _deleteEpisodeSidecars(fileDest);
           }
         } catch (_) {}
       }
@@ -1502,11 +1233,605 @@ class DownloadService extends ChangeNotifier {
       _activeVideoStreamUrls.remove(episodeUrl);
       _activeHeaders.remove(episodeUrl);
       _activeSubtitles.remove(episodeUrl);
+      _activeAudios.remove(episodeUrl);
       _pausedDownloads.remove(episodeUrl);
       _dismissNotification(episodeUrl);
       _saveRegistryState();
       notifyListeners();
       client.close();
+    }
+  }
+
+  Future<
+    ({List<int> headBytes, Stream<List<int>>? remainingStream, bool isHls})
+  >
+  _peekResponseHead(http.StreamedResponse response, String url) async {
+    final contentType = response.headers['content-type']?.toLowerCase() ?? '';
+    final urlLower = url.toLowerCase();
+    final definitelyHls =
+        urlLower.contains('.m3u8') ||
+        contentType.contains('mpegurl') ||
+        contentType.contains('application/x-mpegurl');
+    if (definitelyHls) {
+      final allBytes = await response.stream.toBytes().timeout(
+        _downloadTimeout,
+      );
+      return (headBytes: allBytes, remainingStream: null, isHls: true);
+    }
+
+    final iterator = StreamIterator<List<int>>(response.stream);
+    final head = <int>[];
+    bool hasMore = true;
+    while (head.length < 512) {
+      final moved = await iterator.moveNext().timeout(_downloadTimeout);
+      if (!moved) {
+        hasMore = false;
+        break;
+      }
+      head.addAll(iterator.current);
+    }
+
+    final headSnippet = utf8.decode(
+      head.length > 512 ? head.sublist(0, 512) : head,
+      allowMalformed: true,
+    );
+    if (headSnippet.contains('#EXTM3U')) {
+      while (hasMore && await iterator.moveNext().timeout(_downloadTimeout)) {
+        head.addAll(iterator.current);
+      }
+      return (headBytes: head, remainingStream: null, isHls: true);
+    }
+
+    Stream<List<int>>? remainingStream;
+    if (hasMore) {
+      remainingStream = (() async* {
+        try {
+          while (await iterator.moveNext()) {
+            yield iterator.current;
+          }
+        } finally {
+          await iterator.cancel();
+        }
+      })();
+    }
+    return (headBytes: head, remainingStream: remainingStream, isHls: false);
+  }
+
+  Future<({String outputPath, List<ExtAudio> masterAudioTracks})>
+  _downloadHlsToFile({
+    required String episodeUrl,
+    required String mediaTitle,
+    required String episodeName,
+    required String playlistUrl,
+    required String initialPlaylistText,
+    required Map<String, String> headers,
+    required http.Client client,
+    required String baseOutputPathWithoutExt,
+    required String tempDirPath,
+    required bool reportProgress,
+    bool isAudioOnly = false,
+  }) async {
+    var playlistContent = initialPlaylistText;
+    var mediaPlaylistUrl = playlistUrl;
+    var lines = const LineSplitter().convert(playlistContent);
+    final masterAudioTracks = <ExtAudio>[];
+
+    final isMaster = lines.any(
+      (line) => line.trim().startsWith('#EXT-X-STREAM-INF'),
+    );
+    if (isMaster) {
+      String? bestSubUrl;
+      String? selectedAudioGroup;
+      int maxResolution = -1;
+      int maxBandwidth = -1;
+      for (int i = 0; i < lines.length; i++) {
+        final line = lines[i].trim();
+        if (line.startsWith('#EXT-X-STREAM-INF')) {
+          var resWidth = 0;
+          final resMatch = RegExp(r'RESOLUTION=(\d+)x(\d+)').firstMatch(line);
+          if (resMatch != null) {
+            resWidth = int.tryParse(resMatch.group(1) ?? '0') ?? 0;
+          }
+          final bwMatch = RegExp(r'BANDWIDTH=(\d+)').firstMatch(line);
+          final bw = int.tryParse(bwMatch?.group(1) ?? '0') ?? 0;
+          final audioMatch = RegExp(r'AUDIO="([^"]+)"').firstMatch(line);
+          var urlLine = '';
+          for (int j = i + 1; j < lines.length; j++) {
+            final l = lines[j].trim();
+            if (l.isNotEmpty && !l.startsWith('#')) {
+              urlLine = l;
+              break;
+            }
+          }
+          if (urlLine.isNotEmpty) {
+            final absUrl = Uri.parse(
+              mediaPlaylistUrl,
+            ).resolve(urlLine).toString();
+            if (resWidth > maxResolution ||
+                (resWidth == maxResolution && bw > maxBandwidth)) {
+              maxResolution = resWidth;
+              maxBandwidth = bw;
+              bestSubUrl = absUrl;
+              selectedAudioGroup = audioMatch?.group(1);
+            }
+          }
+        }
+      }
+
+      if (!isAudioOnly) {
+        final attrReg = RegExp(r'([A-Z0-9\-]+)=(?:"([^"]*)"|([^,]+))');
+        final allAudioMedia = <Map<String, String>>[];
+        for (final rawLine in lines) {
+          final trimmed = rawLine.trim();
+          if (trimmed.startsWith('#EXT-X-MEDIA:')) {
+            final attrs = <String, String>{};
+            for (final m in attrReg.allMatches(
+              trimmed.substring(trimmed.indexOf(':') + 1),
+            )) {
+              attrs[m.group(1)!.toUpperCase()] = m.group(2) ?? m.group(3) ?? '';
+            }
+            if (attrs['TYPE']?.toUpperCase() == 'AUDIO' &&
+                (attrs['URI']?.isNotEmpty ?? false)) {
+              allAudioMedia.add(attrs);
+            }
+          }
+        }
+        final matching = selectedAudioGroup != null
+            ? allAudioMedia
+                  .where((a) => a['GROUP-ID'] == selectedAudioGroup)
+                  .toList()
+            : allAudioMedia;
+        for (final a in (matching.isNotEmpty ? matching : allAudioMedia)) {
+          final resolved = Uri.parse(
+            mediaPlaylistUrl,
+          ).resolve(a['URI']!).toString();
+          final label = a['NAME'] ?? a['LANGUAGE'] ?? 'Audio';
+          if (!masterAudioTracks.any((t) => t.file == resolved)) {
+            masterAudioTracks.add(ExtAudio(file: resolved, label: label));
+          }
+        }
+      }
+
+      if (bestSubUrl != null) {
+        mediaPlaylistUrl = bestSubUrl;
+        final subResponse = await sendWithRedirects(
+          mediaPlaylistUrl,
+          headers,
+          client: client,
+        );
+        if (subResponse.statusCode != 200) {
+          throw Exception(
+            'Failed to fetch HLS sub-playlist: HTTP ${subResponse.statusCode}',
+          );
+        }
+        if (_isHtmlOrJsonPayload(subResponse.bodyBytes, subResponse.headers)) {
+          throw Exception(
+            'Failed to fetch HLS sub-playlist: Server returned HTML error page.',
+          );
+        }
+        playlistContent = subResponse.body;
+        lines = const LineSplitter().convert(playlistContent);
+      }
+    }
+
+    int mediaSequence = 1;
+    Uint8List? aesKeyBytes;
+    Uint8List? aesIvBytes;
+    String? initMapUrl;
+
+    for (final line in lines) {
+      final trimmed = line.trim();
+      if (trimmed.startsWith('#EXT-X-MEDIA-SEQUENCE:')) {
+        final seqMatch = RegExp(
+          r'#EXT-X-MEDIA-SEQUENCE:\s*(\d+)',
+        ).firstMatch(trimmed);
+        if (seqMatch != null) {
+          mediaSequence = int.tryParse(seqMatch.group(1) ?? '1') ?? 1;
+        }
+      } else if (trimmed.startsWith('#EXT-X-MAP:')) {
+        final uriMatch = RegExp(r'URI="([^"]+)"').firstMatch(trimmed);
+        if (uriMatch != null && uriMatch.group(1)!.isNotEmpty) {
+          initMapUrl = Uri.parse(
+            mediaPlaylistUrl,
+          ).resolve(uriMatch.group(1)!).toString();
+        }
+      } else if (trimmed.startsWith('#EXT-X-KEY')) {
+        final body = trimmed.substring(trimmed.indexOf(':') + 1);
+        final keyAttrs = <String, String>{};
+        final attrRegExp = RegExp(
+          r'([A-Z0-9\-]+)=(?:"([^"]*)"|([^,]+))',
+          caseSensitive: false,
+        );
+        for (final match in attrRegExp.allMatches(body)) {
+          keyAttrs[match.group(1)!.toUpperCase()] =
+              match.group(2) ?? match.group(3) ?? '';
+        }
+        if (keyAttrs['METHOD']?.toUpperCase() == 'AES-128') {
+          final keyUriStr = keyAttrs['URI'];
+          final ivStr = keyAttrs['IV'];
+          if (keyUriStr != null && keyUriStr.isNotEmpty) {
+            final resolvedKeyUrl = Uri.parse(
+              mediaPlaylistUrl,
+            ).resolve(keyUriStr).toString();
+            try {
+              final keyResponse = await sendWithRedirects(
+                resolvedKeyUrl,
+                Map<String, String>.from(headers),
+                client: client,
+              );
+              if (keyResponse.statusCode == 200) {
+                aesKeyBytes = keyResponse.bodyBytes;
+              }
+            } catch (e) {
+              debugPrint('[DOWNLOAD HLS KEY ERROR] Failed to fetch key: $e');
+            }
+          }
+          if (ivStr != null && ivStr.isNotEmpty) {
+            try {
+              final cleanHex = ivStr.replaceAll('0x', '').replaceAll('0X', '');
+              aesIvBytes = Uint8List.fromList(hex.decode(cleanHex));
+            } catch (e) {
+              debugPrint('[DOWNLOAD HLS IV PARSE ERROR] $e');
+            }
+          }
+        }
+      }
+    }
+
+    final segmentUrls = <String>[];
+    for (final line in lines) {
+      final trimmed = line.trim();
+      if (trimmed.isNotEmpty && !trimmed.startsWith('#')) {
+        segmentUrls.add(
+          Uri.parse(mediaPlaylistUrl).resolve(trimmed).toString(),
+        );
+      }
+    }
+
+    final totalSegments = segmentUrls.length;
+    if (totalSegments == 0) {
+      throw Exception('No HLS segments found in playlist.');
+    }
+
+    final bool usesFmp4 =
+        initMapUrl != null ||
+        segmentUrls.any((u) {
+          final p = Uri.tryParse(u)?.path.toLowerCase() ?? '';
+          return p.endsWith('.m4s') || p.endsWith('.mp4') || p.endsWith('.m4a');
+        });
+    final String outExt = usesFmp4
+        ? (isAudioOnly ? '.m4a' : '.mp4')
+        : (isAudioOnly ? '.audio.ts' : '.ts');
+    final String outputPath = '$baseOutputPathWithoutExt$outExt';
+
+    final tempDir = Directory(tempDirPath);
+    if (!await tempDir.exists()) {
+      await tempDir.create(recursive: true);
+    }
+
+    try {
+      Uint8List? initBytes;
+      if (initMapUrl != null) {
+        final initHeaders = Map<String, String>.from(headers);
+        if (!initHeaders.containsKey('Referer') &&
+            !initHeaders.containsKey('referer')) {
+          initHeaders['Referer'] = mediaPlaylistUrl;
+        }
+        final initRes = await sendWithRedirects(
+          initMapUrl,
+          initHeaders,
+          client: client,
+        );
+        if (initRes.statusCode >= 200 && initRes.statusCode < 300) {
+          initBytes = initRes.bodyBytes;
+        }
+      }
+
+      for (int i = 0; i < totalSegments; i++) {
+        while (_pausedDownloads.contains(episodeUrl)) {
+          await Future.delayed(const Duration(milliseconds: 500));
+          if (!_activeDownloads.containsKey(episodeUrl)) {
+            throw Exception('Cancelled by user.');
+          }
+        }
+        if (!_activeDownloads.containsKey(episodeUrl)) {
+          throw Exception('Cancelled by user.');
+        }
+
+        final segmentUrl = segmentUrls[i];
+        final segmentFile = File('$tempDirPath/TS_$i.part');
+        if (!await segmentFile.exists()) {
+          final segmentHeaders = Map<String, String>.from(headers);
+          if (!segmentHeaders.containsKey('Referer') &&
+              !segmentHeaders.containsKey('referer')) {
+            segmentHeaders['Referer'] = mediaPlaylistUrl;
+          }
+
+          http.Response? segResponse;
+          int segAttempts = 0;
+          dynamic lastSegErr;
+          while (segAttempts < 3) {
+            try {
+              segAttempts++;
+              segResponse = await sendWithRedirects(
+                segmentUrl,
+                segmentHeaders,
+                client: client,
+              );
+              if (segResponse.statusCode >= 200 &&
+                  segResponse.statusCode < 300) {
+                break;
+              }
+              lastSegErr = 'HTTP ${segResponse.statusCode}';
+            } catch (e) {
+              lastSegErr = e;
+              if (segAttempts >= 3) rethrow;
+            }
+          }
+
+          if (segResponse == null ||
+              segResponse.statusCode < 200 ||
+              segResponse.statusCode >= 300) {
+            throw Exception(
+              'Failed to download segment $i after 3 attempts: $lastSegErr',
+            );
+          }
+
+          if (_isHtmlOrJsonPayload(
+            segResponse.bodyBytes,
+            segResponse.headers,
+          )) {
+            throw Exception(
+              'Failed to download segment $i: Server returned HTML error page instead of media segment.',
+            );
+          }
+
+          Uint8List finalSegmentData = segResponse.bodyBytes;
+          if (aesKeyBytes != null) {
+            try {
+              Uint8List iv = Uint8List(16);
+              if (aesIvBytes != null && aesIvBytes.length == 16) {
+                iv = Uint8List.fromList(aesIvBytes);
+              } else {
+                final seqNum = mediaSequence + i;
+                ByteData.view(iv.buffer).setUint32(12, seqNum, Endian.big);
+              }
+              final encrypter = encrypt.Encrypter(
+                encrypt.AES(
+                  encrypt.Key(aesKeyBytes),
+                  mode: encrypt.AESMode.cbc,
+                  padding: null,
+                ),
+              );
+              finalSegmentData = Uint8List.fromList(
+                encrypter.decryptBytes(
+                  encrypt.Encrypted(segResponse.bodyBytes),
+                  iv: encrypt.IV(iv),
+                ),
+              );
+            } catch (e) {
+              throw Exception('Failed to decrypt segment $i: $e');
+            }
+          }
+
+          finalSegmentData = stripFakeHeaders(
+            finalSegmentData,
+            allowTsScan: !usesFmp4,
+          );
+          await segmentFile.writeAsBytes(finalSegmentData);
+          _downloadedBytes[episodeUrl] =
+              (_downloadedBytes[episodeUrl] ?? 0) + finalSegmentData.length;
+        }
+
+        if (!_activeDownloads.containsKey(episodeUrl)) {
+          throw Exception('Cancelled by user.');
+        }
+
+        if (reportProgress) {
+          final progress = (i + 1) / totalSegments;
+          _activeDownloads[episodeUrl] = progress;
+          _updateNotificationProgress(
+            episodeUrl,
+            '$mediaTitle - $episodeName',
+            progress,
+          );
+          notifyListeners();
+        }
+      }
+
+      final outFile = File(outputPath);
+      final outSink = outFile.openWrite();
+      try {
+        if (initBytes != null && initBytes.isNotEmpty) {
+          outSink.add(initBytes);
+        }
+        for (int i = 0; i < totalSegments; i++) {
+          final segmentFile = File('$tempDirPath/TS_$i.part');
+          if (await segmentFile.exists()) {
+            await outSink.addStream(segmentFile.openRead());
+          }
+        }
+      } finally {
+        await outSink.close();
+      }
+
+      if (await tempDir.exists()) {
+        await tempDir.delete(recursive: true);
+      }
+
+      return (outputPath: outputPath, masterAudioTracks: masterAudioTracks);
+    } catch (e) {
+      try {
+        if (await tempDir.exists()) {
+          await tempDir.delete(recursive: true);
+        }
+        final outFile = File(outputPath);
+        if (await outFile.exists()) {
+          await outFile.delete();
+        }
+      } catch (_) {}
+      rethrow;
+    }
+  }
+
+  Future<void> _downloadExternalAudioTracks({
+    required String episodeUrl,
+    required List<ExtAudio> audioTracks,
+    required Map<String, String> headers,
+    required http.Client client,
+    required String videoNameWithoutExt,
+    required String tempBaseDirPath,
+    required String sanitizedEpName,
+  }) async {
+    final savedEntries = <Map<String, String>>[];
+    for (int idx = 0; idx < audioTracks.length; idx++) {
+      if (!_activeDownloads.containsKey(episodeUrl)) break;
+      final track = audioTracks[idx];
+      if (track.file.isEmpty) continue;
+
+      try {
+        final sanitizedLabel = sanitizeFilename(track.label);
+        final audioBaseNoExt =
+            '$videoNameWithoutExt.audio_${idx}_$sanitizedLabel';
+        final response = await streamWithRedirects(
+          track.file,
+          headers,
+          client: client,
+        );
+        if (response.statusCode < 200 || response.statusCode >= 300) {
+          continue;
+        }
+        final peek = await _peekResponseHead(response, track.file);
+        if (_isHtmlOrJsonPayload(peek.headBytes, response.headers)) {
+          continue;
+        }
+
+        String savedPath;
+        if (peek.isHls) {
+          final res = await _downloadHlsToFile(
+            episodeUrl: episodeUrl,
+            mediaTitle: '',
+            episodeName: track.label,
+            playlistUrl: track.file,
+            initialPlaylistText: utf8.decode(
+              peek.headBytes,
+              allowMalformed: true,
+            ),
+            headers: headers,
+            client: client,
+            baseOutputPathWithoutExt: audioBaseNoExt,
+            tempDirPath: '$tempBaseDirPath/temp_${sanitizedEpName}_aud_$idx',
+            reportProgress: false,
+            isAudioOnly: true,
+          );
+          savedPath = res.outputPath;
+        } else {
+          String ext = '.m4a';
+          final path = Uri.tryParse(track.file)?.path.toLowerCase() ?? '';
+          for (final candidate in [
+            '.aac',
+            '.mp3',
+            '.opus',
+            '.ogg',
+            '.flac',
+            '.weba',
+            '.mp4',
+            '.m4a',
+          ]) {
+            if (path.endsWith(candidate)) {
+              ext = candidate;
+              break;
+            }
+          }
+          savedPath = '$audioBaseNoExt$ext';
+          final audioFile = File(savedPath);
+          final sink = audioFile.openWrite();
+          try {
+            if (peek.headBytes.isNotEmpty) sink.add(peek.headBytes);
+            if (peek.remainingStream != null) {
+              await for (final chunk in peek.remainingStream!) {
+                if (!_activeDownloads.containsKey(episodeUrl)) {
+                  throw Exception('Cancelled by user.');
+                }
+                sink.add(chunk);
+              }
+            }
+          } finally {
+            await sink.close();
+          }
+        }
+
+        savedEntries.add({'file': savedPath, 'label': track.label});
+      } catch (e) {
+        if (e.toString().contains('Cancelled by user.')) rethrow;
+        debugPrint(
+          '[DOWNLOAD AUDIO ERROR] Failed to download audio (${track.label}): $e',
+        );
+      }
+    }
+
+    if (savedEntries.isNotEmpty) {
+      final manifestFile = File('$videoNameWithoutExt.audios.json');
+      await manifestFile.writeAsString(jsonEncode(savedEntries));
+    }
+  }
+
+  Future<void> _deleteEpisodeSidecars(String videoFilePath) async {
+    final dotIdx = videoFilePath.lastIndexOf('.');
+    if (dotIdx == -1) return;
+    final videoNameWithoutExt = videoFilePath.substring(0, dotIdx);
+
+    for (final metaPath in [
+      '$videoNameWithoutExt.json',
+      '$videoNameWithoutExt.audios.json',
+    ]) {
+      final metaFile = File(metaPath);
+      if (await metaFile.exists()) {
+        await metaFile.delete();
+      }
+    }
+
+    final parentDir = File(videoFilePath).parent;
+    if (!await parentDir.exists()) return;
+
+    final baseLower = videoNameWithoutExt.toLowerCase();
+    const subsExtensions = ['.srt', '.vtt', '.ass', '.ssa'];
+    const audioExtensions = [
+      '.m4a',
+      '.aac',
+      '.mp3',
+      '.opus',
+      '.ogg',
+      '.flac',
+      '.weba',
+      '.mp4',
+      '.ts',
+    ];
+
+    for (final entity in parentDir.listSync()) {
+      if (entity is! File) continue;
+      final pathLower = entity.path.toLowerCase();
+      if (pathLower == videoFilePath.toLowerCase()) continue;
+
+      final isAudioSidecar =
+          pathLower.startsWith('$baseLower.audio') &&
+          audioExtensions.any((ext) => pathLower.endsWith(ext));
+      if (isAudioSidecar) {
+        await entity.delete();
+        continue;
+      }
+
+      if (subsExtensions.any((ext) => pathLower.endsWith(ext))) {
+        final subDotIdx = entity.path.lastIndexOf('.');
+        if (subDotIdx != -1) {
+          final subNameWithoutExt = entity.path
+              .substring(0, subDotIdx)
+              .toLowerCase();
+          if (subNameWithoutExt.startsWith(baseLower)) {
+            await entity.delete();
+          }
+        }
+      }
     }
   }
 
@@ -1728,35 +2053,7 @@ class DownloadService extends ChangeNotifier {
         if (await fileOrDir.exists()) {
           if (!isManga) {
             try {
-              final parentDir = fileOrDir.parent;
-              final videoNameWithoutExt = targetItem.localPath.substring(
-                0,
-                targetItem.localPath.lastIndexOf('.'),
-              );
-              final subsExtensions = ['.srt', '.vtt', '.ass', '.ssa'];
-              if (await parentDir.exists()) {
-                final parentEntities = parentDir.listSync();
-                for (final entity in parentEntities) {
-                  if (entity is File) {
-                    final pathLower = entity.path.toLowerCase();
-                    if (subsExtensions.any((ext) => pathLower.endsWith(ext))) {
-                      final subNameWithoutExt = entity.path.substring(
-                        0,
-                        entity.path.lastIndexOf('.'),
-                      );
-                      if (subNameWithoutExt.toLowerCase().startsWith(
-                        videoNameWithoutExt.toLowerCase(),
-                      )) {
-                        await entity.delete();
-                      }
-                    }
-                  }
-                }
-              }
-              final jsonFile = File('$videoNameWithoutExt.json');
-              if (await jsonFile.exists()) {
-                await jsonFile.delete();
-              }
+              await _deleteEpisodeSidecars(targetItem.localPath);
             } catch (_) {}
           }
           await fileOrDir.delete();

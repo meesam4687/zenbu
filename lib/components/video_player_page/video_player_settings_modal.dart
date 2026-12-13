@@ -1,15 +1,27 @@
 import 'package:flutter/material.dart';
+import 'package:media_kit/media_kit.dart';
 import 'package:zenbu/components/video_player_page/custom_subtitle_view.dart';
 import 'package:zenbu/components/video_player_page/subtitle_customization_sheet.dart';
 import 'package:zenbu/services/mangayomi/models/extensions_models.dart';
 import 'package:zenbu/l10n/l10n_extension.dart';
 
-enum _SettingsSubMenu { main, quality, subtitles, speed, customizeSubtitles }
+enum _SettingsSubMenu {
+  main,
+  quality,
+  audio,
+  subtitles,
+  speed,
+  customizeSubtitles,
+}
 
 class VideoPlayerSettingsModal extends StatefulWidget {
   final List<ExtVideo> videos;
   final ExtVideo? selectedVideo;
   final ValueChanged<ExtVideo> onQualitySelected;
+
+  final List<AudioTrack> audioTracks;
+  final AudioTrack? selectedAudioTrack;
+  final ValueChanged<AudioTrack>? onAudioTrackSelected;
 
   final List<ExtSubtitle> subtitles;
   final ExtSubtitle? selectedSubtitle;
@@ -27,6 +39,9 @@ class VideoPlayerSettingsModal extends StatefulWidget {
     required this.videos,
     required this.selectedVideo,
     required this.onQualitySelected,
+    this.audioTracks = const [],
+    this.selectedAudioTrack,
+    this.onAudioTrackSelected,
     required this.subtitles,
     required this.selectedSubtitle,
     required this.onSubtitleSelected,
@@ -65,6 +80,7 @@ class _VideoPlayerSettingsModalState extends State<VideoPlayerSettingsModal> {
       case _SettingsSubMenu.customizeSubtitles:
         return const ValueKey('customize_subs_menu');
       case _SettingsSubMenu.quality:
+      case _SettingsSubMenu.audio:
       case _SettingsSubMenu.subtitles:
       case _SettingsSubMenu.speed:
         return ValueKey('sub_menu_${_activeSubMenu.name}');
@@ -99,11 +115,14 @@ class _VideoPlayerSettingsModalState extends State<VideoPlayerSettingsModal> {
 
     final String qualityText =
         widget.selectedVideo?.quality ?? context.l10n.defaultOption;
+    final String audioText = widget.selectedAudioTrack != null
+        ? _formatAudioTrackLabel(widget.selectedAudioTrack!, context)
+        : context.l10n.defaultOption;
     final String subtitleText =
         widget.selectedSubtitle?.label ?? context.l10n.off;
     final String speedText = '${widget.currentSpeed}x';
 
-    const double maxHeight = 320.0;
+    const double maxHeight = 360.0;
 
     return ClipRect(
       child: ConstrainedBox(
@@ -144,6 +163,7 @@ class _VideoPlayerSettingsModalState extends State<VideoPlayerSettingsModal> {
                     context,
                     theme,
                     qualityText,
+                    audioText,
                     subtitleText,
                     speedText,
                   )
@@ -172,6 +192,7 @@ class _VideoPlayerSettingsModalState extends State<VideoPlayerSettingsModal> {
     BuildContext context,
     ThemeData theme,
     String qualityText,
+    String audioText,
     String subtitleText,
     String speedText,
   ) {
@@ -201,6 +222,21 @@ class _VideoPlayerSettingsModalState extends State<VideoPlayerSettingsModal> {
             trailing: const Icon(Icons.chevron_right),
             onTap: () => _navigateToSubMenu(_SettingsSubMenu.quality),
           ),
+          if (widget.audioTracks.isNotEmpty &&
+              widget.onAudioTrackSelected != null)
+            ListTile(
+              leading: const Icon(Icons.audiotrack),
+              title: const Text('Audio'),
+              subtitle: Text(
+                audioText,
+                style: TextStyle(
+                  color: theme.colorScheme.onSurfaceVariant,
+                  fontSize: 13,
+                ),
+              ),
+              trailing: const Icon(Icons.chevron_right),
+              onTap: () => _navigateToSubMenu(_SettingsSubMenu.audio),
+            ),
           ListTile(
             leading: const Icon(Icons.subtitles),
             title: Text(context.l10n.subtitles),
@@ -272,6 +308,8 @@ class _VideoPlayerSettingsModalState extends State<VideoPlayerSettingsModal> {
     switch (_activeSubMenu) {
       case _SettingsSubMenu.quality:
         return context.l10n.selectQuality;
+      case _SettingsSubMenu.audio:
+        return 'Select Audio';
       case _SettingsSubMenu.subtitles:
         return context.l10n.selectSubtitles;
       case _SettingsSubMenu.customizeSubtitles:
@@ -300,6 +338,27 @@ class _VideoPlayerSettingsModalState extends State<VideoPlayerSettingsModal> {
             onTap: () {
               Navigator.of(context).pop();
               if (!isSel) widget.onQualitySelected(video);
+            },
+          );
+        }).toList();
+
+      case _SettingsSubMenu.audio:
+        return widget.audioTracks.map((track) {
+          final isSel =
+              widget.selectedAudioTrack?.id == track.id &&
+              widget.selectedAudioTrack?.uri == track.uri;
+          return ListTile(
+            title: Text(
+              _formatAudioTrackLabel(track, context),
+              style: TextStyle(
+                fontWeight: isSel ? FontWeight.bold : FontWeight.normal,
+                color: isSel ? primaryColor : null,
+              ),
+            ),
+            trailing: isSel ? Icon(Icons.check, color: primaryColor) : null,
+            onTap: () {
+              Navigator.of(context).pop();
+              widget.onAudioTrackSelected?.call(track);
             },
           );
         }).toList();
@@ -374,5 +433,31 @@ class _VideoPlayerSettingsModalState extends State<VideoPlayerSettingsModal> {
       case _SettingsSubMenu.main:
         return [];
     }
+  }
+
+  String _formatAudioTrackLabel(AudioTrack track, BuildContext context) {
+    if (track.id == 'no') return context.l10n.off;
+    if (track.id == 'auto') return context.l10n.defaultOption;
+    final parts = <String>[];
+    final title = track.title?.trim() ?? '';
+    final lang = track.language?.trim() ?? '';
+    final codec = track.codec?.trim() ?? '';
+    if (title.isNotEmpty) {
+      parts.add(title);
+    } else if (lang.isNotEmpty && lang != 'auto') {
+      parts.add(lang.toUpperCase());
+    } else {
+      parts.add('Track ${track.id}');
+    }
+    if (lang.isNotEmpty &&
+        lang != 'auto' &&
+        title.isNotEmpty &&
+        !title.toLowerCase().contains(lang.toLowerCase())) {
+      parts.add(lang.toUpperCase());
+    }
+    if (codec.isNotEmpty) {
+      parts.add(codec);
+    }
+    return parts.join(' • ');
   }
 }
