@@ -44,6 +44,39 @@ class DeepLinkController {
   void handleDeepLink(Uri uri) async {
     final pathSegments = uri.pathSegments;
 
+    final isMihonRepoLink =
+        (uri.scheme == 'tachiyomi' && uri.host == 'add-repo') ||
+        (uri.scheme == 'mihon' && uri.host == 'extension-store');
+    final isAniyomiRepoLink =
+        (uri.scheme == 'aniyomi' &&
+            (uri.host == 'add-repo' || uri.host == 'extension-store')) ||
+        (uri.scheme == 'anikku' && uri.host == 'add-repo');
+
+    if (isMihonRepoLink || isAniyomiRepoLink) {
+      final repoUrl = uri.queryParameters['url']?.trim();
+      if (repoUrl == null || repoUrl.isEmpty) {
+        Fluttertoast.showToast(msg: 'No valid extension URL found in link.');
+        return;
+      }
+
+      try {
+        await RepoService.addRepo(repoUrl);
+        Fluttertoast.showToast(msg: 'Added repository');
+
+        final savedToken = await TokenStorage.getAccessToken();
+        if (savedToken != null) {
+          navigatorKey.currentState?.push(
+            MaterialPageRoute(builder: (context) => const ExtensionsPage()),
+          );
+        } else {
+          Fluttertoast.showToast(msg: 'Log in to view and install extensions!');
+        }
+      } catch (e) {
+        Fluttertoast.showToast(msg: 'Failed to add repository: $e');
+      }
+      return;
+    }
+
     if (uri.scheme == 'mangayomi' && uri.host == 'add-repo') {
       Map<String, String> params = Map.from(uri.queryParameters);
       final rawQuery = uri.query;
