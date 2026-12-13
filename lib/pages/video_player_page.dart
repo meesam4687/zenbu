@@ -986,9 +986,7 @@ class _VideoPlayerPageState extends State<VideoPlayerPage>
       }
       if (!mounted) return;
 
-      newPlayer = Player(
-        configuration: const PlayerConfiguration(),
-      );
+      newPlayer = Player(configuration: const PlayerConfiguration());
       newVideoController = await createMediaKitVideoController(newPlayer);
 
       final readyCompleter = Completer<void>();
@@ -1708,66 +1706,88 @@ class _VideoPlayerPageState extends State<VideoPlayerPage>
         wakelock: false,
         pauseUponEnteringBackgroundMode: false,
         fit: boxFit,
-        subtitleViewConfiguration: SubtitleViewConfiguration(
-          visible: _activeSubtitleCtrl == null,
-          style: TextStyle(
-            height: 1.4,
-            fontSize: _subtitleConfig.effectiveFontSize,
-            color: _subtitleConfig.textColor,
-            backgroundColor: _subtitleConfig.backgroundColor,
-          ),
+        subtitleViewConfiguration: const SubtitleViewConfiguration(
+          visible: false,
         ),
       ),
     );
   }
 
+  String _formatMpvSubtitleLines(List<String> lines) {
+    final cleaned = <String>[];
+    for (final line in lines) {
+      final sanitized = line
+          .replaceAll(RegExp(r'\{\\[^}]*\}'), '')
+          .replaceAll(r'\N', '\n')
+          .replaceAll(r'\n', '\n')
+          .replaceAll(r'\h', ' ')
+          .trim();
+      if (sanitized.isNotEmpty) {
+        cleaned.add(sanitized);
+      }
+    }
+    return cleaned.join('\n');
+  }
+
+  Widget _buildStyledSubtitleText(String text, {required bool isPip}) {
+    if (text.isEmpty) return const SizedBox.shrink();
+
+    if (isPip) {
+      return LayoutBuilder(
+        builder: (context, constraints) {
+          final width = constraints.maxWidth;
+          final targetFontSize =
+              (width * 0.045 * (_subtitleConfig.effectiveFontSize / 20.0))
+                  .clamp(8.5, 13.0);
+          final scale = targetFontSize / _subtitleConfig.effectiveFontSize;
+
+          return ConstrainedBox(
+            constraints: BoxConstraints(
+              maxHeight: constraints.maxHeight * 0.45,
+            ),
+            child: FittedBox(
+              fit: BoxFit.scaleDown,
+              alignment: Alignment.bottomCenter,
+              child: CustomSubtitleView(
+                text: text,
+                config: _subtitleConfig,
+                scale: scale,
+              ),
+            ),
+          );
+        },
+      );
+    }
+
+    return CustomSubtitleView(text: text, config: _subtitleConfig);
+  }
+
   Widget _buildSubtitleOverlay({bool isPip = false}) {
-    if (_activeSubtitleCtrl == null ||
-        _player == null ||
-        !_isPlayerInitialized) {
+    final player = _player;
+    if (player == null || !_isPlayerInitialized) {
       return const SizedBox.shrink();
     }
 
-    final subtitleWidget = ValueListenableBuilder<Duration>(
-      valueListenable: _positionNotifier,
-      builder: (context, pos, child) {
-        final posMs = pos.inMilliseconds;
-        final text = _activeSubtitleCtrl!.textFromMilliseconds(
-          posMs,
-          _activeSubtitleCtrl!.subtitles,
-        );
-        if (text.isEmpty) return const SizedBox.shrink();
-
-        if (isPip) {
-          return LayoutBuilder(
-            builder: (context, constraints) {
-              final width = constraints.maxWidth;
-              final targetFontSize =
-                  (width * 0.045 * (_subtitleConfig.effectiveFontSize / 20.0))
-                      .clamp(8.5, 13.0);
-              final scale = targetFontSize / _subtitleConfig.effectiveFontSize;
-
-              return ConstrainedBox(
-                constraints: BoxConstraints(
-                  maxHeight: constraints.maxHeight * 0.45,
-                ),
-                child: FittedBox(
-                  fit: BoxFit.scaleDown,
-                  alignment: Alignment.bottomCenter,
-                  child: CustomSubtitleView(
-                    text: text,
-                    config: _subtitleConfig,
-                    scale: scale,
-                  ),
-                ),
+    final ctrl = _activeSubtitleCtrl;
+    final Widget subtitleWidget = ctrl != null
+        ? ValueListenableBuilder<Duration>(
+            valueListenable: _positionNotifier,
+            builder: (context, pos, child) {
+              final text = ctrl.textFromMilliseconds(
+                pos.inMilliseconds,
+                ctrl.subtitles,
               );
+              return _buildStyledSubtitleText(text, isPip: isPip);
+            },
+          )
+        : StreamBuilder<List<String>>(
+            initialData: player.state.subtitle,
+            stream: player.stream.subtitle,
+            builder: (context, snapshot) {
+              final text = _formatMpvSubtitleLines(snapshot.data ?? const []);
+              return _buildStyledSubtitleText(text, isPip: isPip);
             },
           );
-        }
-
-        return CustomSubtitleView(text: text, config: _subtitleConfig);
-      },
-    );
 
     if (isPip) {
       return Positioned(
