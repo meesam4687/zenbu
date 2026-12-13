@@ -1,9 +1,12 @@
+import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter_markdown/flutter_markdown.dart';
 import 'package:html/dom.dart' as dom;
 import 'package:html/parser.dart' show parseFragment;
+import 'package:media_kit/media_kit.dart';
+import 'package:media_kit_video/media_kit_video.dart';
 import 'package:url_launcher/url_launcher.dart';
-import 'package:video_player/video_player.dart';
+import 'package:zenbu/utils/player_controller_factory.dart';
 import 'package:zenbu/components/global/spoiler.dart';
 import 'package:zenbu/components/global/custom_image.dart';
 import 'package:zenbu/pages/character_details_page.dart';
@@ -175,37 +178,62 @@ class LoopVideoPlayer extends StatefulWidget {
 }
 
 class _LoopVideoPlayerState extends State<LoopVideoPlayer> {
-  late VideoPlayerController _controller;
+  late final Player _player;
+  VideoController? _videoController;
+  final List<StreamSubscription<dynamic>> _subs = [];
   bool _isInitialized = false;
   bool _hasError = false;
+  double _aspectRatio = 16 / 9;
 
   @override
   void initState() {
     super.initState();
-    _controller = VideoPlayerController.networkUrl(Uri.parse(widget.url))
-      ..initialize()
-          .then((_) {
-            if (mounted) {
-              setState(() {
-                _isInitialized = true;
-              });
-              _controller.setVolume(0.0);
-              _controller.setLooping(true);
-              _controller.play();
-            }
-          })
-          .catchError((_) {
-            if (mounted) {
-              setState(() {
-                _hasError = true;
-              });
-            }
+    _player = Player(configuration: const PlayerConfiguration(muted: true));
+    _subs.add(
+      _player.stream.width.listen((w) {
+        final h = _player.state.height;
+        if (mounted && w != null && w > 0) {
+          setState(() {
+            _isInitialized = true;
+            if (h != null && h > 0) _aspectRatio = w / h;
           });
+        }
+      }),
+    );
+    _subs.add(
+      _player.stream.duration.listen((d) {
+        if (mounted && d > Duration.zero && !_isInitialized) {
+          setState(() => _isInitialized = true);
+        }
+      }),
+    );
+    _subs.add(
+      _player.stream.error.listen((_) {
+        if (mounted && !_isInitialized) {
+          setState(() => _hasError = true);
+        }
+      }),
+    );
+    () async {
+      try {
+        _videoController = await createMediaKitVideoController(_player);
+        await _player.setPlaylistMode(PlaylistMode.single);
+        await _player.setVolume(0.0);
+        await _player.open(Media(widget.url), play: true);
+      } catch (_) {
+        if (mounted) {
+          setState(() => _hasError = true);
+        }
+      }
+    }();
   }
 
   @override
   void dispose() {
-    _controller.dispose();
+    for (final s in _subs) {
+      s.cancel();
+    }
+    _player.dispose();
     super.dispose();
   }
 
@@ -230,7 +258,7 @@ class _LoopVideoPlayerState extends State<LoopVideoPlayer> {
       );
     }
 
-    if (!_isInitialized) {
+    if (!_isInitialized || _videoController == null) {
       return Container(
         height: 200,
         color: Colors.black12,
@@ -240,8 +268,12 @@ class _LoopVideoPlayerState extends State<LoopVideoPlayer> {
     }
 
     return AspectRatio(
-      aspectRatio: _controller.value.aspectRatio,
-      child: VideoPlayer(_controller),
+      aspectRatio: _aspectRatio,
+      child: Video(
+        controller: _videoController!,
+        controls: NoVideoControls,
+        wakelock: false,
+      ),
     );
   }
 }

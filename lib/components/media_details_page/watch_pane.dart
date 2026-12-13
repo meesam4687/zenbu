@@ -1083,6 +1083,7 @@ class _AnimeWatchPaneState extends State<AnimeWatchPane> {
         videoStreamUrl: videoUrl,
         headers: headers,
         subtitles: extVideo.subtitles,
+        audios: extVideo.audios,
         episodeNumber: epNumber,
       );
     } catch (e) {

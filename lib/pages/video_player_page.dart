@@ -2,14 +2,17 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:ui' as ui;
+import 'package:flutter/foundation.dart';
 import 'package:flutter/rendering.dart';
-import 'package:chewie/chewie.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_subtitle/flutter_subtitle.dart' hide Subtitle;
 import 'package:fluttertoast/fluttertoast.dart';
 import 'package:http/http.dart' as http;
-import 'package:video_player/video_player.dart';
+import 'package:media_kit/media_kit.dart';
+import 'package:media_kit_video/media_kit_video.dart';
+import 'package:path_provider/path_provider.dart';
+import 'package:zenbu/utils/player_controller_factory.dart';
 import 'package:zenbu/services/mangayomi/models/extensions_models.dart';
 import 'package:zenbu/services/mangayomi/eval/javascript/service.dart';
 import 'package:zenbu/services/mangayomi/eval/interface.dart';
@@ -105,8 +108,19 @@ class _VideoPlayerPageState extends State<VideoPlayerPage>
   List<ExtVideo> _videos = [];
   ExtVideo? _selectedVideo;
 
-  VideoPlayerController? _videoPlayerController;
-  ChewieController? _chewieController;
+  Player? _player;
+  VideoController? _videoController;
+  final List<StreamSubscription<dynamic>> _playerSubs = [];
+  bool _isPlayerInitialized = false;
+  bool _isPlaying = false;
+  bool _isBuffering = false;
+  Duration _bufferPosition = Duration.zero;
+  List<AudioTrack> _availableAudioTracks = [];
+  AudioTrack _selectedAudioTrack = AudioTrack.auto();
+  final ValueNotifier<Duration> _positionNotifier = ValueNotifier<Duration>(
+    Duration.zero,
+  );
+  File? _tempDataPlaylistFile;
 
   ExtensionService? _jsEngine;
 
@@ -154,14 +168,14 @@ class _VideoPlayerPageState extends State<VideoPlayerPage>
 
         await _captureCurrentFrame();
 
-        final controller = _videoPlayerController;
-        if (controller != null && controller.value.isInitialized) {
-          final pos = controller.value.position;
-          final dur = controller.value.duration;
+        final player = _player;
+        if (player != null && _isPlayerInitialized) {
+          final pos = player.state.position;
+          final dur = player.state.duration;
           if (pos > Duration.zero) _currentPosition = pos;
           if (dur > Duration.zero) _totalDuration = dur;
           try {
-            controller.pause();
+            await player.pause();
           } catch (_) {}
         }
 
@@ -192,10 +206,9 @@ class _VideoPlayerPageState extends State<VideoPlayerPage>
 
   void _onLongPressStart() {
     if (_isControlsLocked) return;
-    if (_videoPlayerController != null &&
-        _videoPlayerController!.value.isInitialized) {
+    if (_player != null && _isPlayerInitialized) {
       _hideControls();
-      _videoPlayerController!.setPlaybackSpeed(2.0);
+      _player!.setRate(2.0);
       HapticFeedback.mediumImpact();
       setState(() {
         _isHolding2x = true;
@@ -204,9 +217,8 @@ class _VideoPlayerPageState extends State<VideoPlayerPage>
   }
 
   void _onLongPressEnd() {
-    if (_videoPlayerController != null &&
-        _videoPlayerController!.value.isInitialized) {
-      _videoPlayerController!.setPlaybackSpeed(_currentPlaybackSpeed);
+    if (_player != null && _isPlayerInitialized) {
+      _player!.setRate(_currentPlaybackSpeed);
     }
     if (_isHolding2x) {
       setState(() {
@@ -241,13 +253,13 @@ class _VideoPlayerPageState extends State<VideoPlayerPage>
   void _playNextEpisode() {
     if (_nextEpisode == null) return;
 
-    final controller = _videoPlayerController;
-    if (controller != null && controller.value.isInitialized) {
-      final pos = controller.value.position.inSeconds;
-      final dur = controller.value.duration.inSeconds;
+    final player = _player;
+    if (player != null && _isPlayerInitialized) {
+      final pos = player.state.position.inSeconds;
+      final dur = player.state.duration.inSeconds;
       _saveEpisodeProgress(pos, dur);
       try {
-        controller.pause();
+        player.pause();
       } catch (_) {}
     }
 
@@ -268,22 +280,22 @@ class _VideoPlayerPageState extends State<VideoPlayerPage>
   }
 
   void _skipSeconds(int seconds) {
-    if (_videoPlayerController == null ||
-        !_videoPlayerController!.value.isInitialized) {
+    final player = _player;
+    if (player == null || !_isPlayerInitialized) {
       return;
     }
 
-    final currentPos = _videoPlayerController!.value.position;
-    final totalDuration = _videoPlayerController!.value.duration;
+    final currentPos = player.state.position;
+    final totalDuration = player.state.duration;
 
     Duration newPos = currentPos + Duration(seconds: seconds);
     if (newPos < Duration.zero) {
       newPos = Duration.zero;
-    } else if (newPos > totalDuration) {
+    } else if (totalDuration > Duration.zero && newPos > totalDuration) {
       newPos = totalDuration;
     }
 
-    _videoPlayerController!.seekTo(newPos);
+    player.seek(newPos);
   }
 
   final ValueNotifier<SkipTime?> _activeSkipTimeNotifier =
@@ -411,15 +423,12 @@ class _VideoPlayerPageState extends State<VideoPlayerPage>
               _isInPip = isInPip;
             });
             if (!isInPip) {
-              final isPlaying =
-                  _videoPlayerController?.value.isPlaying ?? false;
-              if (isPlaying) {
+              if (_isPlaying) {
                 try {
                   WakelockPlus.enable();
                 } catch (_) {}
                 WidgetsBinding.instance.addPostFrameCallback((_) {
-                  if (mounted &&
-                      (_videoPlayerController?.value.isPlaying ?? false)) {
+                  if (mounted && _isPlaying) {
                     try {
                       WakelockPlus.enable();
                     } catch (_) {}
@@ -430,16 +439,15 @@ class _VideoPlayerPageState extends State<VideoPlayerPage>
           }
           break;
         case 'onPipPlayPausePressed':
-          if (_videoPlayerController != null &&
-              _videoPlayerController!.value.isInitialized) {
-            if (_videoPlayerController!.value.isPlaying) {
-              await _videoPlayerController!.pause();
+          if (_player != null && _isPlayerInitialized) {
+            if (_isPlaying) {
+              await _player!.pause();
               try {
                 await WakelockPlus.disable();
               } catch (_) {}
               _pipChannel.invokeMethod('setVideoPlaying', {'isPlaying': false});
             } else {
-              await _videoPlayerController!.play();
+              await _player!.play();
               try {
                 await WakelockPlus.enable();
               } catch (_) {}
@@ -449,23 +457,21 @@ class _VideoPlayerPageState extends State<VideoPlayerPage>
           }
           break;
         case 'onPipRewindPressed':
-          if (_videoPlayerController != null &&
-              _videoPlayerController!.value.isInitialized) {
-            final current = _videoPlayerController!.value.position;
+          if (_player != null && _isPlayerInitialized) {
+            final current = _player!.state.position;
             final target = current - const Duration(seconds: 10);
-            await _videoPlayerController!.seekTo(
+            await _player!.seek(
               target < Duration.zero ? Duration.zero : target,
             );
           }
           break;
         case 'onPipForwardPressed':
-          if (_videoPlayerController != null &&
-              _videoPlayerController!.value.isInitialized) {
-            final current = _videoPlayerController!.value.position;
-            final duration = _videoPlayerController!.value.duration;
+          if (_player != null && _isPlayerInitialized) {
+            final current = _player!.state.position;
+            final duration = _player!.state.duration;
             final target = current + const Duration(seconds: 10);
-            await _videoPlayerController!.seekTo(
-              target > duration ? duration : target,
+            await _player!.seek(
+              duration > Duration.zero && target > duration ? duration : target,
             );
           }
           break;
@@ -476,7 +482,7 @@ class _VideoPlayerPageState extends State<VideoPlayerPage>
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed) {
-      if (!_isInPip && (_videoPlayerController?.value.isPlaying ?? false)) {
+      if (!_isInPip && _isPlaying) {
         try {
           WakelockPlus.enable();
         } catch (_) {}
@@ -492,10 +498,10 @@ class _VideoPlayerPageState extends State<VideoPlayerPage>
       WakelockPlus.disable();
     } catch (_) {}
     _activeSkipTimeNotifier.dispose();
-    if (_videoPlayerController != null &&
-        _videoPlayerController!.value.isInitialized) {
-      final pos = _videoPlayerController!.value.position.inSeconds;
-      final dur = _videoPlayerController!.value.duration.inSeconds;
+    _positionNotifier.dispose();
+    if (_player != null && _isPlayerInitialized) {
+      final pos = _player!.state.position.inSeconds;
+      final dur = _player!.state.duration.inSeconds;
       _saveEpisodeProgress(pos, dur);
     }
     _disposePlayer();
@@ -508,37 +514,49 @@ class _VideoPlayerPageState extends State<VideoPlayerPage>
   }
 
   void _disposePlayer() {
-    final controller = _videoPlayerController;
-    final chewie = _chewieController;
-    controller?.removeListener(_onPlayerPositionChanged);
-    controller?.removeListener(_onPlaybackStateChanged);
+    for (final sub in _playerSubs) {
+      try {
+        sub.cancel();
+      } catch (_) {}
+    }
+    _playerSubs.clear();
+
+    final player = _player;
+    _player = null;
+    _videoController = null;
+    _isPlayerInitialized = false;
+    _isPlaying = false;
+    _isBuffering = false;
+    _bufferPosition = Duration.zero;
+    _availableAudioTracks = [];
+    _selectedAudioTrack = AudioTrack.auto();
+    _lastIsPlaying = false;
+
     try {
-      controller?.pause();
+      player?.pause();
     } catch (_) {}
     try {
       WakelockPlus.disable();
     } catch (_) {}
     _pipChannel.invokeMethod('setVideoPlaying', {'isPlaying': false});
-    try {
-      chewie?.dispose();
-    } catch (_) {}
-    try {
-      controller?.dispose();
-    } catch (_) {}
-    _chewieController = null;
-    _videoPlayerController = null;
-    _lastIsPlaying = false;
+    if (player != null) {
+      unawaited(player.dispose());
+    }
+    unawaited(_cleanupTempDataFile());
   }
 
-  void _onPlaybackStateChanged() {
-    if (_videoPlayerController == null) return;
-    if (_videoPlayerController!.value.hasError) {
-      if (!_isAutoRetrying) {
-        _triggerAutoRetry();
-      }
-      return;
+  Future<void> _cleanupTempDataFile() async {
+    final f = _tempDataPlaylistFile;
+    _tempDataPlaylistFile = null;
+    if (f != null) {
+      try {
+        if (await f.exists()) await f.delete();
+      } catch (_) {}
     }
-    final isPlaying = _videoPlayerController!.value.isPlaying;
+  }
+
+  void _handlePlayingStateChanged(bool isPlaying) {
+    _isPlaying = isPlaying;
     if (isPlaying != _lastIsPlaying) {
       _lastIsPlaying = isPlaying;
       if (isPlaying) {
@@ -572,6 +590,7 @@ class _VideoPlayerPageState extends State<VideoPlayerPage>
         );
       }
     }
+    if (mounted) setState(() {});
   }
 
   Future<void> _enterPipMode() async {
@@ -643,27 +662,62 @@ class _VideoPlayerPageState extends State<VideoPlayerPage>
 
     if (widget.source.id == -1) {
       final List<ExtSubtitle> localSubtitles = [];
+      final List<ExtAudio> localAudios = [];
       try {
         final videoFile = File(_currentEpisode.url);
         final parentDir = videoFile.parent;
         if (await parentDir.exists()) {
-          final videoNameWithoutExt = videoFile.path.substring(
-            0,
-            videoFile.path.lastIndexOf('.'),
-          );
-          final subsExtensions = ['.srt', '.vtt', '.ass', '.ssa'];
+          final dotIdx = videoFile.path.lastIndexOf('.');
+          final videoNameWithoutExt = dotIdx != -1
+              ? videoFile.path.substring(0, dotIdx)
+              : videoFile.path;
+          final baseLower = videoNameWithoutExt.toLowerCase();
+
+          final audiosManifest = File('$videoNameWithoutExt.audios.json');
+          if (await audiosManifest.exists()) {
+            try {
+              final decoded = jsonDecode(await audiosManifest.readAsString());
+              if (decoded is List) {
+                for (final entry in decoded.whereType<Map>()) {
+                  final f = entry['file']?.toString() ?? '';
+                  final l = entry['label']?.toString() ?? 'Audio';
+                  if (f.isNotEmpty && await File(f).exists()) {
+                    localAudios.add(ExtAudio(file: f, label: l));
+                  }
+                }
+              }
+            } catch (_) {}
+          }
+
+          const subsExtensions = ['.srt', '.vtt', '.ass', '.ssa'];
+          const audioExtensions = [
+            '.m4a',
+            '.aac',
+            '.mp3',
+            '.opus',
+            '.ogg',
+            '.flac',
+            '.weba',
+            '.mp4',
+            '.ts',
+          ];
           final parentEntities = parentDir.listSync();
           for (final entity in parentEntities) {
             if (entity is File) {
               final pathLower = entity.path.toLowerCase();
-              if (subsExtensions.any((ext) => pathLower.endsWith(ext))) {
-                final subNameWithoutExt = entity.path.substring(
-                  0,
-                  entity.path.lastIndexOf('.'),
+              if (localAudios.isEmpty &&
+                  pathLower.startsWith('$baseLower.audio') &&
+                  audioExtensions.any((ext) => pathLower.endsWith(ext))) {
+                localAudios.add(
+                  ExtAudio(file: entity.path, label: 'Downloaded Audio'),
                 );
-                if (subNameWithoutExt.toLowerCase().startsWith(
-                  videoNameWithoutExt.toLowerCase(),
-                )) {
+                continue;
+              }
+              if (subsExtensions.any((ext) => pathLower.endsWith(ext))) {
+                final subDot = entity.path.lastIndexOf('.');
+                if (subDot == -1) continue;
+                final subNameWithoutExt = entity.path.substring(0, subDot);
+                if (subNameWithoutExt.toLowerCase().startsWith(baseLower)) {
                   String label = 'Local';
                   final suffix = subNameWithoutExt.substring(
                     videoNameWithoutExt.length,
@@ -682,7 +736,7 @@ class _VideoPlayerPageState extends State<VideoPlayerPage>
           }
         }
       } catch (e) {
-        debugPrint('[LOCAL SUBTITLES SCAN ERROR] $e');
+        debugPrint('[LOCAL MEDIA SCAN ERROR] $e');
       }
 
       final localVideo = ExtVideo(
@@ -691,6 +745,7 @@ class _VideoPlayerPageState extends State<VideoPlayerPage>
         quality: 'Local',
         headers: {},
         subtitles: localSubtitles,
+        audios: localAudios,
       );
 
       setState(() {
@@ -808,6 +863,23 @@ class _VideoPlayerPageState extends State<VideoPlayerPage>
     return _ResolvedStream(currentUrl, contentType);
   }
 
+  Future<File?> _materializeDataUri(String dataUri) async {
+    final commaIdx = dataUri.indexOf(',');
+    if (commaIdx == -1) return null;
+    final header = dataUri.substring(5, commaIdx).toLowerCase();
+    final payload = dataUri.substring(commaIdx + 1);
+    final Uint8List bytes = header.contains(';base64')
+        ? base64Decode(payload)
+        : Uint8List.fromList(utf8.encode(Uri.decodeComponent(payload)));
+    final ext = header.contains('mpegurl') ? '.m3u8' : '.bin';
+    final tempDir = await getTemporaryDirectory();
+    final file = File(
+      '${tempDir.path}/zenbu_data_${DateTime.now().millisecondsSinceEpoch}$ext',
+    );
+    await file.writeAsBytes(bytes, flush: true);
+    return file;
+  }
+
   Future<bool> _isLocalVideoFileValid(String filePath) async {
     try {
       final file = File(filePath);
@@ -851,66 +923,39 @@ class _VideoPlayerPageState extends State<VideoPlayerPage>
       });
     }
 
-    VideoPlayerController? newController;
-    ChewieController? newChewieController;
+    Player? newPlayer;
+    VideoController? newVideoController;
+    final List<StreamSubscription<dynamic>> pendingSubs = [];
+    File? tempDataFile;
 
     try {
       _skipTimes = [];
       _activeSkipTimeNotifier.value = null;
 
       final headers = Map<String, String>.from(video.headers);
-      final hasUserAgent = headers.keys.any(
-        (k) => k.toLowerCase() == 'user-agent',
-      );
-      if (!hasUserAgent) {
+      if (!headers.keys.any((k) => k.toLowerCase() == 'user-agent')) {
         headers['User-Agent'] =
             'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36';
       }
 
       if (!mounted) return;
 
-      final resolvedResult = await _resolveRedirects(video.url, headers);
-      if (!mounted) return;
+      final bool isDataUri = video.url.startsWith('data:');
+      final bool isLocal =
+          !isDataUri &&
+          (video.url.startsWith('file://') || File(video.url).existsSync());
 
-      final resolvedUrl = resolvedResult.url;
-      final contentType = resolvedResult.contentType;
-
-      VideoFormat? formatHint;
-      final lowerUrl = resolvedUrl.toLowerCase();
-      final lowerOrigUrl = video.url.toLowerCase();
-      final lowerContentType = contentType?.toLowerCase() ?? '';
-      if (lowerUrl.startsWith('data:application/x-mpegurl') ||
-          lowerUrl.startsWith('data:application/vnd.apple.mpegurl') ||
-          lowerUrl.contains('mpegurl') ||
-          lowerUrl.contains('.m3u8') ||
-          lowerUrl.contains('/hls/') ||
-          lowerUrl.contains('type=m3u8') ||
-          lowerOrigUrl.startsWith('data:application/x-mpegurl') ||
-          lowerOrigUrl.startsWith('data:application/vnd.apple.mpegurl') ||
-          lowerOrigUrl.contains('mpegurl') ||
-          lowerOrigUrl.contains('.m3u8') ||
-          lowerOrigUrl.contains('/hls/') ||
-          lowerOrigUrl.contains('type=m3u8') ||
-          lowerContentType.contains('mpegurl') ||
-          lowerContentType.contains('m3u8')) {
-        formatHint = VideoFormat.hls;
-      } else if (lowerUrl.contains('.mpd') ||
-          lowerUrl.contains('/dash/') ||
-          lowerUrl.contains('type=mpd') ||
-          lowerOrigUrl.contains('.mpd') ||
-          lowerOrigUrl.contains('/dash/') ||
-          lowerOrigUrl.contains('type=mpd') ||
-          lowerContentType.contains('dash+xml')) {
-        formatHint = VideoFormat.dash;
-      }
-
-      final isLocal =
-          resolvedUrl.startsWith('file://') || File(resolvedUrl).existsSync();
-
-      if (isLocal) {
-        final filePath = resolvedUrl.startsWith('file://')
-            ? Uri.parse(resolvedUrl).toFilePath()
-            : resolvedUrl;
+      late final String playableUri;
+      if (isDataUri) {
+        tempDataFile = await _materializeDataUri(video.url);
+        if (tempDataFile == null) {
+          throw Exception('Invalid data URI stream.');
+        }
+        playableUri = tempDataFile.path;
+      } else if (isLocal) {
+        final filePath = video.url.startsWith('file://')
+            ? Uri.parse(video.url).toFilePath()
+            : video.url;
         final isValid = await _isLocalVideoFileValid(filePath);
         if (!isValid) {
           if (!mounted) return;
@@ -920,28 +965,9 @@ class _VideoPlayerPageState extends State<VideoPlayerPage>
           });
           return;
         }
-        newController = VideoPlayerController.file(File(filePath));
+        playableUri = filePath;
       } else {
-        newController = VideoPlayerController.networkUrl(
-          Uri.parse(resolvedUrl),
-          httpHeaders: headers,
-          formatHint: formatHint,
-        );
-      }
-
-      try {
-        await newController.initialize();
-      } catch (e, stack) {
-        debugPrint('[VIDEO PLAYER INIT EXCEPTION] $e\n$stack');
-        newController.dispose();
-        newController = null;
-        if (!mounted) return;
-        _triggerAutoRetry();
-        return;
-      }
-      if (!mounted) {
-        newController.dispose();
-        return;
+        playableUri = video.url;
       }
 
       Duration targetPosition = _currentPosition;
@@ -958,13 +984,90 @@ class _VideoPlayerPageState extends State<VideoPlayerPage>
           }
         }
       }
-      if (targetPosition > Duration.zero) {
-        await newController.seekTo(targetPosition);
-        if (!mounted) {
-          newController.dispose();
-          return;
+      if (!mounted) return;
+
+      newPlayer = Player(
+        configuration: const PlayerConfiguration(),
+      );
+      newVideoController = await createMediaKitVideoController(newPlayer);
+
+      final readyCompleter = Completer<void>();
+      void maybeReady() {
+        if (readyCompleter.isCompleted || newPlayer == null) return;
+        final st = newPlayer.state;
+        final hasTracks =
+            st.tracks.video.any((t) => t.id != 'auto' && t.id != 'no') ||
+            st.tracks.audio.any((t) => t.id != 'auto' && t.id != 'no');
+        if (st.duration > Duration.zero ||
+            (st.width != null && st.width! > 0) ||
+            hasTracks) {
+          readyCompleter.complete();
         }
       }
+
+      pendingSubs.add(newPlayer.stream.duration.listen((_) => maybeReady()));
+      pendingSubs.add(newPlayer.stream.tracks.listen((_) => maybeReady()));
+      pendingSubs.add(newPlayer.stream.width.listen((_) => maybeReady()));
+
+      await newPlayer.open(
+        Media(
+          playableUri,
+          httpHeaders: (isLocal || isDataUri) ? null : headers,
+          start: targetPosition > Duration.zero ? targetPosition : null,
+        ),
+        play: false,
+      );
+
+      await readyCompleter.future.timeout(
+        const Duration(seconds: 20),
+        onTimeout: () {},
+      );
+      if (!mounted) {
+        for (final s in pendingSubs) {
+          unawaited(s.cancel());
+        }
+        unawaited(newPlayer.dispose());
+        if (tempDataFile != null && await tempDataFile.exists()) {
+          unawaited(tempDataFile.delete());
+        }
+        return;
+      }
+
+      if (video.audios.isNotEmpty) {
+        for (int i = video.audios.length - 1; i >= 0; i--) {
+          final aud = video.audios[i];
+          if (aud.file.isEmpty) continue;
+          try {
+            await newPlayer.setAudioTrack(
+              AudioTrack.uri(aud.file, title: aud.label, language: 'auto'),
+            );
+          } catch (_) {}
+        }
+      }
+
+      if (_currentPlaybackSpeed != 1.0) {
+        await newPlayer.setRate(_currentPlaybackSpeed);
+      }
+
+      for (final s in pendingSubs) {
+        await s.cancel();
+      }
+      pendingSubs.clear();
+
+      for (final oldSub in _playerSubs) {
+        await oldSub.cancel();
+      }
+      _playerSubs.clear();
+
+      final oldPlayer = _player;
+      final oldTempFile = _tempDataPlaylistFile;
+      _tempDataPlaylistFile = tempDataFile;
+      tempDataFile = null;
+
+      _player = newPlayer;
+      _videoController = newVideoController;
+
+      _bindPlayerStreams(newPlayer);
 
       if (video.subtitles.isNotEmpty) {
         final firstSub = video.subtitles.first;
@@ -973,27 +1076,18 @@ class _VideoPlayerPageState extends State<VideoPlayerPage>
           orElse: () => firstSub,
         );
         await _loadSubtitle(matchedSub);
-        if (!mounted) {
-          newController.dispose();
-          return;
-        }
       } else {
         _selectedSubtitle = null;
         _activeSubtitleCtrl = null;
+        await newPlayer.setSubtitleTrack(SubtitleTrack.no());
       }
+
+      if (!mounted) return;
 
       bool loadedLocalSkip = false;
       if (isLocal) {
-        final filePath = resolvedUrl.startsWith('file://')
-            ? Uri.parse(resolvedUrl).toFilePath()
-            : (_currentEpisode.url.startsWith('file://')
-                  ? Uri.parse(_currentEpisode.url).toFilePath()
-                  : _currentEpisode.url);
-        loadedLocalSkip = await _loadLocalSkipTimes(filePath);
-        if (!mounted) {
-          newController.dispose();
-          return;
-        }
+        loadedLocalSkip = await _loadLocalSkipTimes(playableUri);
+        if (!mounted) return;
       }
 
       final malId = widget.malId;
@@ -1010,53 +1104,22 @@ class _VideoPlayerPageState extends State<VideoPlayerPage>
                 _currentEpisode.name,
               );
         if (epNum != null) {
-          final durationSec = newController.value.duration.inSeconds;
+          final durationSec = newPlayer.state.duration.inSeconds;
           await _fetchSkipTimes(malId, epNum, durationSec);
-          if (!mounted) {
-            newController.dispose();
-            return;
-          }
+          if (!mounted) return;
         }
       }
 
-      newChewieController = ChewieController(
-        videoPlayerController: newController,
-        autoPlay: false,
-        looping: false,
-        showControls: false,
-        allowFullScreen: false,
-        allowMuting: false,
-        showOptions: false,
-        deviceOrientationsAfterFullScreen: [DeviceOrientation.portraitUp],
-      );
-
-      if (!mounted) {
-        newController.dispose();
-        newChewieController.dispose();
-        return;
+      if (oldTempFile != null) {
+        unawaited(oldTempFile.delete().catchError((_) => oldTempFile));
       }
 
-      final oldVideoController = _videoPlayerController;
-      final oldChewieController = _chewieController;
-      oldVideoController?.removeListener(_onPlayerPositionChanged);
-      oldVideoController?.removeListener(_onPlaybackStateChanged);
-
-      newController.addListener(_onPlaybackStateChanged);
-      newController.addListener(_onPlayerPositionChanged);
-
-      if (!mounted) {
-        newController.dispose();
-        newChewieController.dispose();
-        return;
-      }
-
-      final createdVideoCtrl = newController;
-      final createdChewieCtrl = newChewieController;
       setState(() {
-        _videoPlayerController = createdVideoCtrl;
-        _chewieController = createdChewieCtrl;
+        _isPlayerInitialized = true;
         _currentPosition = targetPosition;
-        _totalDuration = createdVideoCtrl.value.duration;
+        _totalDuration = newPlayer!.state.duration;
+        _availableAudioTracks = newPlayer.state.tracks.audio;
+        _selectedAudioTrack = newPlayer.state.track.audio;
         _isLoading = false;
         _showControls = true;
         _isAutoRetrying = false;
@@ -1068,33 +1131,35 @@ class _VideoPlayerPageState extends State<VideoPlayerPage>
         _lastIsPlaying = true;
       });
 
-      try {
-        oldVideoController?.pause();
-      } catch (_) {}
-      try {
-        oldChewieController?.dispose();
-      } catch (_) {}
-      try {
-        oldVideoController?.dispose();
-      } catch (_) {}
-
-      WidgetsBinding.instance.addPostFrameCallback((_) async {
-        if (!mounted) return;
+      if (oldPlayer != null) {
         try {
-          await createdVideoCtrl.play();
+          await oldPlayer.pause();
+        } catch (_) {}
+        unawaited(oldPlayer.dispose());
+      }
+
+      final playerToStart = newPlayer;
+      WidgetsBinding.instance.addPostFrameCallback((_) async {
+        if (!mounted || !identical(_player, playerToStart)) return;
+        try {
+          await playerToStart.play();
           WakelockPlus.enable();
           _pipChannel.invokeMethod('setVideoPlaying', {'isPlaying': true});
         } catch (_) {}
       });
 
       _startControlsTimer();
-    } catch (e) {
-      try {
-        newChewieController?.dispose();
-      } catch (_) {}
-      try {
-        newController?.dispose();
-      } catch (_) {}
+    } catch (e, stack) {
+      debugPrint('[VIDEO PLAYER INIT EXCEPTION] $e\n$stack');
+      for (final s in pendingSubs) {
+        unawaited(s.cancel());
+      }
+      if (newPlayer != null && !identical(_player, newPlayer)) {
+        unawaited(newPlayer.dispose());
+      }
+      if (tempDataFile != null) {
+        unawaited(tempDataFile.delete().catchError((_) => tempDataFile!));
+      }
       if (!mounted) return;
       if (_wasPlaybackEstablished && _autoRetryCount < _maxAutoRetries) {
         _triggerAutoRetry();
@@ -1109,6 +1174,116 @@ class _VideoPlayerPageState extends State<VideoPlayerPage>
         });
       }
     }
+  }
+
+  void _bindPlayerStreams(Player player) {
+    _playerSubs.add(
+      player.stream.playing.listen((playing) {
+        if (!mounted || !identical(_player, player)) return;
+        _handlePlayingStateChanged(playing);
+      }),
+    );
+
+    _playerSubs.add(
+      player.stream.buffering.listen((buffering) {
+        if (!mounted || !identical(_player, player)) return;
+        if (_isBuffering != buffering) {
+          setState(() => _isBuffering = buffering);
+        }
+      }),
+    );
+
+    _playerSubs.add(
+      player.stream.duration.listen((dur) {
+        if (!mounted || !identical(_player, player)) return;
+        if (dur > Duration.zero && dur != _totalDuration) {
+          setState(() => _totalDuration = dur);
+        }
+      }),
+    );
+
+    _playerSubs.add(
+      player.stream.buffer.listen((buf) {
+        if (!mounted || !identical(_player, player)) return;
+        _bufferPosition = buf;
+      }),
+    );
+
+    _playerSubs.add(
+      player.stream.tracks.listen((tracks) {
+        if (!mounted || !identical(_player, player)) return;
+        setState(() {
+          _availableAudioTracks = tracks.audio;
+        });
+      }),
+    );
+
+    _playerSubs.add(
+      player.stream.track.listen((track) {
+        if (!mounted || !identical(_player, player)) return;
+        setState(() {
+          _selectedAudioTrack = track.audio;
+        });
+      }),
+    );
+
+    _playerSubs.add(
+      player.stream.position.listen((pos) {
+        if (!mounted || !identical(_player, player)) return;
+        _positionNotifier.value = pos;
+        if (pos > Duration.zero) {
+          _currentPosition = pos;
+        }
+        if (!_isDraggingSlider) {
+          setState(() {});
+        }
+        final currentPosSec = pos.inSeconds;
+        final totalDurSec = player.state.duration.inSeconds;
+        final now = DateTime.now();
+        if (_lastProgressSaveTime == null ||
+            now.difference(_lastProgressSaveTime!) >
+                const Duration(seconds: 5)) {
+          _lastProgressSaveTime = now;
+          _saveEpisodeProgress(currentPosSec, totalDurSec);
+        }
+
+        final currentSec = pos.inMilliseconds / 1000.0;
+        SkipTime? matchingSkip;
+        for (final skip in _skipTimes) {
+          if (currentSec >= skip.startTime && currentSec <= skip.endTime) {
+            matchingSkip = skip;
+            break;
+          }
+        }
+        if (matchingSkip != _activeSkipTimeNotifier.value) {
+          _activeSkipTimeNotifier.value = matchingSkip;
+        }
+      }),
+    );
+
+    _playerSubs.add(
+      player.stream.completed.listen((completed) {
+        if (!mounted || !identical(_player, player)) return;
+        if (completed) {
+          _handlePlayingStateChanged(false);
+        }
+      }),
+    );
+
+    _playerSubs.add(
+      player.stream.error.listen((err) {
+        if (!mounted || !identical(_player, player)) return;
+        final lower = err.toLowerCase();
+        if (lower.contains('failed to open') ||
+            lower.contains('http error 4') ||
+            lower.contains('http error 5') ||
+            lower.contains('server returned')) {
+          if (!_isAutoRetrying) {
+            _triggerAutoRetry();
+          }
+        }
+      }),
+    );
   }
 
   Future<String?> _fetchSubtitleBody(String url) async {
@@ -1231,10 +1406,27 @@ class _VideoPlayerPageState extends State<VideoPlayerPage>
       if (body == null) return;
 
       body = body.replaceAll('\uFEFF', '');
-      final format = body.trimLeft().startsWith('WEBVTT')
+      final trimmed = body.trimLeft();
+      if (trimmed.startsWith('[Script Info]') ||
+          sub.file.toLowerCase().contains('.ass') ||
+          sub.file.toLowerCase().contains('.ssa')) {
+        await _player?.setSubtitleTrack(
+          SubtitleTrack.data(body, title: sub.label),
+        );
+        if (mounted) {
+          setState(() {
+            _selectedSubtitle = sub;
+            _activeSubtitleCtrl = null;
+          });
+        }
+        return;
+      }
+
+      final format = trimmed.startsWith('WEBVTT')
           ? SubtitleFormat.webvtt
           : SubtitleFormat.srt;
       final ctrl = SubtitleController.string(body, format: format);
+      await _player?.setSubtitleTrack(SubtitleTrack.no());
 
       if (mounted) {
         setState(() {
@@ -1246,6 +1438,7 @@ class _VideoPlayerPageState extends State<VideoPlayerPage>
   }
 
   void _disableSubtitles() {
+    _player?.setSubtitleTrack(SubtitleTrack.no());
     setState(() {
       _selectedSubtitle = null;
       _activeSubtitleCtrl = null;
@@ -1253,13 +1446,20 @@ class _VideoPlayerPageState extends State<VideoPlayerPage>
   }
 
   void _setPlaybackSpeed(double speed) {
-    if (_videoPlayerController != null &&
-        _videoPlayerController!.value.isInitialized) {
-      _videoPlayerController!.setPlaybackSpeed(speed);
+    if (_player != null && _isPlayerInitialized) {
+      _player!.setRate(speed);
       setState(() {
         _currentPlaybackSpeed = speed;
       });
     }
+  }
+
+  List<AudioTrack> get _selectableAudioTracks {
+    final real = _availableAudioTracks
+        .where((t) => t.id != 'auto' && t.id != 'no')
+        .toList();
+    if (real.isEmpty) return const [];
+    return [...real, AudioTrack.no()];
   }
 
   void _showSettingsModal() {
@@ -1274,10 +1474,15 @@ class _VideoPlayerPageState extends State<VideoPlayerPage>
           videos: _videos,
           selectedVideo: _selectedVideo,
           onQualitySelected: (video) {
-            _currentPosition =
-                _videoPlayerController?.value.position ?? Duration.zero;
+            _currentPosition = _player?.state.position ?? Duration.zero;
             setState(() => _selectedVideo = video);
             _initializePlayer();
+          },
+          audioTracks: _selectableAudioTracks,
+          selectedAudioTrack: _selectedAudioTrack,
+          onAudioTrackSelected: (track) {
+            _player?.setAudioTrack(track);
+            setState(() => _selectedAudioTrack = track);
           },
           subtitles: _allSubtitles,
           selectedSubtitle: _selectedSubtitle,
@@ -1396,50 +1601,6 @@ class _VideoPlayerPageState extends State<VideoPlayerPage>
     } catch (_) {}
   }
 
-  void _onPlayerPositionChanged() {
-    if (_videoPlayerController == null) return;
-    if (_videoPlayerController!.value.hasError) {
-      if (!_isAutoRetrying) {
-        _triggerAutoRetry();
-      }
-      return;
-    }
-    if (!_videoPlayerController!.value.isInitialized) {
-      return;
-    }
-
-    if (!_isDraggingSlider) {
-      setState(() {});
-    }
-
-    final pos = _videoPlayerController!.value.position;
-    if (pos > Duration.zero) {
-      _currentPosition = pos;
-    }
-
-    final currentPosSec = pos.inSeconds;
-    final totalDurSec = _videoPlayerController!.value.duration.inSeconds;
-    final now = DateTime.now();
-    if (_lastProgressSaveTime == null ||
-        now.difference(_lastProgressSaveTime!) > const Duration(seconds: 5)) {
-      _lastProgressSaveTime = now;
-      _saveEpisodeProgress(currentPosSec, totalDurSec);
-    }
-
-    final currentSec =
-        _videoPlayerController!.value.position.inMilliseconds / 1000.0;
-    SkipTime? matchingSkip;
-    for (final skip in _skipTimes) {
-      if (currentSec >= skip.startTime && currentSec <= skip.endTime) {
-        matchingSkip = skip;
-        break;
-      }
-    }
-    if (matchingSkip != _activeSkipTimeNotifier.value) {
-      _activeSkipTimeNotifier.value = matchingSkip;
-    }
-  }
-
   String _formatDuration(Duration duration) {
     String twoDigits(int n) => n.toString().padLeft(2, '0');
     final minutes = twoDigits(duration.inMinutes.remainder(60));
@@ -1462,14 +1623,7 @@ class _VideoPlayerPageState extends State<VideoPlayerPage>
       totalSec == 0 ? 1.0 : totalSec,
     );
 
-    double bufferedSec = 0.0;
-    if (_videoPlayerController != null) {
-      for (final range in _videoPlayerController!.value.buffered) {
-        bufferedSec = bufferedSec > range.end.inSeconds.toDouble()
-            ? bufferedSec
-            : range.end.inSeconds.toDouble();
-      }
-    }
+    final double bufferedSec = _bufferPosition.inSeconds.toDouble();
 
     final double played = totalSec > 0 ? currentSec / totalSec : 0.0;
     final double buffered = totalSec > 0
@@ -1512,7 +1666,7 @@ class _VideoPlayerPageState extends State<VideoPlayerPage>
       onTapDown: (details) {
         final fraction = fractionFromGlobalX(details.globalPosition.dx);
         final targetSec = (fraction * totalSec).toInt();
-        _videoPlayerController?.seekTo(Duration(seconds: targetSec));
+        _player?.seek(Duration(seconds: targetSec));
         _startControlsTimer();
       },
       onHorizontalDragStart: (details) {
@@ -1525,9 +1679,7 @@ class _VideoPlayerPageState extends State<VideoPlayerPage>
         });
       },
       onHorizontalDragEnd: (_) {
-        _videoPlayerController?.seekTo(
-          Duration(seconds: _sliderDragValue.toInt()),
-        );
+        _player?.seek(Duration(seconds: _sliderDragValue.toInt()));
         setState(() => _isDraggingSlider = false);
         _startControlsTimer();
       },
@@ -1538,69 +1690,48 @@ class _VideoPlayerPageState extends State<VideoPlayerPage>
   final GlobalKey _seekBarKey = GlobalKey();
 
   Widget _buildVideoDisplay() {
-    if (_videoPlayerController == null ||
-        !_videoPlayerController!.value.isInitialized ||
-        _chewieController == null) {
+    if (_player == null || !_isPlayerInitialized || _videoController == null) {
       return const SizedBox.shrink();
     }
 
-    final size = _videoPlayerController!.value.size;
-    final double videoWidth = size.width > 0 ? size.width : 16.0;
-    final double videoHeight = size.height > 0 ? size.height : 9.0;
+    final BoxFit boxFit = switch (_zoomMode) {
+      VideoZoomMode.fill => BoxFit.cover,
+      VideoZoomMode.stretch => BoxFit.fill,
+      VideoZoomMode.fit => BoxFit.contain,
+    };
 
-    switch (_zoomMode) {
-      case VideoZoomMode.fill:
-        return SizedBox.expand(
-          child: FittedBox(
-            fit: BoxFit.cover,
-            child: SizedBox(
-              width: videoWidth,
-              height: videoHeight,
-              child: Chewie(
-                key: ValueKey(_chewieController),
-                controller: _chewieController!,
-              ),
-            ),
+    return SizedBox.expand(
+      child: Video(
+        key: ValueKey(_videoController),
+        controller: _videoController!,
+        controls: NoVideoControls,
+        wakelock: false,
+        pauseUponEnteringBackgroundMode: false,
+        fit: boxFit,
+        subtitleViewConfiguration: SubtitleViewConfiguration(
+          visible: _activeSubtitleCtrl == null,
+          style: TextStyle(
+            height: 1.4,
+            fontSize: _subtitleConfig.effectiveFontSize,
+            color: _subtitleConfig.textColor,
+            backgroundColor: _subtitleConfig.backgroundColor,
           ),
-        );
-      case VideoZoomMode.stretch:
-        return SizedBox.expand(
-          child: FittedBox(
-            fit: BoxFit.fill,
-            child: SizedBox(
-              width: videoWidth,
-              height: videoHeight,
-              child: Chewie(
-                key: ValueKey(_chewieController),
-                controller: _chewieController!,
-              ),
-            ),
-          ),
-        );
-      case VideoZoomMode.fit:
-        return Center(
-          child: AspectRatio(
-            aspectRatio: _videoPlayerController!.value.aspectRatio,
-            child: Chewie(
-              key: ValueKey(_chewieController),
-              controller: _chewieController!,
-            ),
-          ),
-        );
-    }
+        ),
+      ),
+    );
   }
 
   Widget _buildSubtitleOverlay({bool isPip = false}) {
     if (_activeSubtitleCtrl == null ||
-        _videoPlayerController == null ||
-        !_videoPlayerController!.value.isInitialized) {
+        _player == null ||
+        !_isPlayerInitialized) {
       return const SizedBox.shrink();
     }
 
-    final subtitleWidget = ValueListenableBuilder<VideoPlayerValue>(
-      valueListenable: _videoPlayerController!,
-      builder: (context, value, child) {
-        final posMs = value.position.inMilliseconds;
+    final subtitleWidget = ValueListenableBuilder<Duration>(
+      valueListenable: _positionNotifier,
+      builder: (context, pos, child) {
+        final posMs = pos.inMilliseconds;
         final text = _activeSubtitleCtrl!.textFromMilliseconds(
           posMs,
           _activeSubtitleCtrl!.subtitles,
@@ -1662,9 +1793,7 @@ class _VideoPlayerPageState extends State<VideoPlayerPage>
     final primaryColor = Theme.of(context).colorScheme.primary;
 
     final bool isPlayerInitialized =
-        _videoPlayerController != null &&
-        _videoPlayerController!.value.isInitialized &&
-        _chewieController != null;
+        _player != null && _isPlayerInitialized && _videoController != null;
     final bool isPlayerReady = isPlayerInitialized && !_isAutoRetrying;
 
     if (!isPlayerReady && _errorMessage != null) {
@@ -1672,15 +1801,15 @@ class _VideoPlayerPageState extends State<VideoPlayerPage>
     }
 
     final totalDuration = isPlayerReady
-        ? _videoPlayerController!.value.duration
+        ? (_player!.state.duration > Duration.zero
+              ? _player!.state.duration
+              : _totalDuration)
         : (_totalDuration != Duration.zero ? _totalDuration : Duration.zero);
-    final isBuffering =
-        _isAutoRetrying ||
-        (isPlayerReady && _videoPlayerController!.value.isBuffering);
+    final isBuffering = _isAutoRetrying || (isPlayerReady && _isBuffering);
     final currentPosition = isPlayerReady
         ? (_isDraggingSlider
               ? Duration(seconds: _sliderDragValue.toInt())
-              : _videoPlayerController!.value.position)
+              : _player!.state.position)
         : _currentPosition;
 
     return Stack(
@@ -1817,9 +1946,7 @@ class _VideoPlayerPageState extends State<VideoPlayerPage>
           animeTitle: widget.animeTitle,
           episodeName: _currentEpisode.name,
           hasNextEpisode: _nextEpisode != null,
-          isPlaying:
-              isPlayerReady &&
-              (_videoPlayerController?.value.isPlaying ?? false),
+          isPlaying: isPlayerReady && _isPlaying,
           currentPositionText: _formatDuration(currentPosition),
           totalDurationText: _formatDuration(totalDuration),
           seekBar: _buildSeekBar(
@@ -1846,13 +1973,13 @@ class _VideoPlayerPageState extends State<VideoPlayerPage>
           onPipPressed: _enterPipMode,
           onPlayPausePressed: () async {
             _startControlsTimer();
-            final ctrl = _videoPlayerController;
-            if (ctrl != null && ctrl.value.isInitialized) {
-              if (ctrl.value.isPlaying) {
-                await ctrl.pause();
+            final player = _player;
+            if (player != null && _isPlayerInitialized) {
+              if (_isPlaying) {
+                await player.pause();
                 await WakelockPlus.disable();
               } else {
-                await ctrl.play();
+                await player.play();
                 await WakelockPlus.enable();
               }
               if (mounted) setState(() {});
@@ -1891,11 +2018,8 @@ class _VideoPlayerPageState extends State<VideoPlayerPage>
                 return const SizedBox.shrink();
               }
 
-              final double currentSec =
-                  _videoPlayerController != null &&
-                      _videoPlayerController!.value.isInitialized
-                  ? _videoPlayerController!.value.position.inMilliseconds /
-                        1000.0
+              final double currentSec = _player != null && _isPlayerInitialized
+                  ? _player!.state.position.inMilliseconds / 1000.0
                   : 0.0;
               final bool isWithinFirst10Sec =
                   (currentSec - activeSkip.startTime) <= 10.0;
@@ -1921,7 +2045,7 @@ class _VideoPlayerPageState extends State<VideoPlayerPage>
                     ),
                     onPressed: () {
                       _startControlsTimer();
-                      _videoPlayerController!.seekTo(
+                      _player?.seek(
                         Duration(seconds: activeSkip.endTime.toInt()),
                       );
                     },
@@ -1948,9 +2072,7 @@ class _VideoPlayerPageState extends State<VideoPlayerPage>
   @override
   Widget build(BuildContext context) {
     if (_isInPip) {
-      if (_videoPlayerController != null &&
-          _videoPlayerController!.value.isInitialized &&
-          _chewieController != null) {
+      if (_player != null && _isPlayerInitialized && _videoController != null) {
         return Scaffold(
           backgroundColor: Colors.black,
           body: Stack(
