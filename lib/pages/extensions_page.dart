@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:fluttertoast/fluttertoast.dart';
@@ -24,9 +25,15 @@ class _ExtensionsPageState extends State<ExtensionsPage>
   List<ExtRepo> _repos = [];
   List<ExtSource> _allExtensions = [];
   List<ExtSource> _installedExtensions = [];
+  Set<int> _installedIds = {};
+  final Set<int> _installingIds = {};
+  Map<int, ExtSource> _allById = {};
+  List<_ExtListItem> _items = [];
   Map<int, int?> _defaultSourceIds = {};
   bool _isLoadingRepos = false;
-  bool _isLoadingExtensions = false;
+  bool _isLoadingExtensions = true;
+  bool _isRefreshingExtensions = false;
+  Timer? _searchDebounce;
 
   @override
   void initState() {
@@ -38,6 +45,7 @@ class _ExtensionsPageState extends State<ExtensionsPage>
 
   @override
   void dispose() {
+    _searchDebounce?.cancel();
     _tabController.dispose();
     _searchController.dispose();
     super.dispose();
@@ -61,18 +69,143 @@ class _ExtensionsPageState extends State<ExtensionsPage>
     }
   }
 
-  Future<void> _loadExtensions() async {
-    setState(() => _isLoadingExtensions = true);
+  void _rebuildExtensionList() {
+    final query = _searchQuery.toLowerCase();
+    bool filterMatch(ExtSource ext) {
+      if (_selectedType == 'anime' && !ext.isAnime) return false;
+      if (_selectedType == 'manga' && !ext.isManga) return false;
+      if (_selectedType == 'novel' && !ext.isNovel) return false;
+      if (query.isEmpty) return true;
+      return ext.name.toLowerCase().contains(query) ||
+          ext.lang.toLowerCase().contains(query) ||
+          ext.appLabel.toLowerCase().contains(query) ||
+          (ext.isNovel ? 'novel' : (ext.isManga ? 'manga' : 'anime')).contains(
+            query,
+          );
+    }
+
+    final installed = _installedExtensions.where(filterMatch).toList();
+    final grouped = <String, List<ExtSource>>{};
+    for (final ext in _allExtensions) {
+      if (_installedIds.contains(ext.id)) continue;
+      if (!filterMatch(ext)) continue;
+      final lang = ext.lang.toUpperCase();
+      grouped.putIfAbsent(lang, () => []).add(ext);
+    }
+
+    final List<_ExtListItem> items = [];
+    if (installed.isNotEmpty) {
+      items.add(_ExtListItem.header('installed'));
+      for (final ext in installed) {
+        items.add(_ExtListItem.extension(ext));
+      }
+    }
+
+    final sortedLangs = grouped.keys.toList()..sort();
+    for (final lang in sortedLangs) {
+      items.add(_ExtListItem.header(lang));
+      for (final ext in grouped[lang]!) {
+        items.add(_ExtListItem.extension(ext));
+      }
+    }
+
+    _items = items;
+  }
+
+  Future<void> _reloadInstalledOnly() async {
+    final results = await Future.wait([
+      RepoService.getInstalledExtensions(),
+      RepoService.getDefaultSourceId(1),
+      RepoService.getDefaultSourceId(0),
+      RepoService.getDefaultSourceId(2),
+    ]);
+    if (!mounted) return;
+    final installed = results[0] as List<ExtSource>;
+    setState(() {
+      _installedExtensions = installed;
+      _installedIds = installed.map((e) => e.id).toSet();
+      _defaultSourceIds = {
+        1: results[1] as int?,
+        0: results[2] as int?,
+        2: results[3] as int?,
+      };
+      _rebuildExtensionList();
+    });
+  }
+
+  Future<void> _loadExtensions({bool forceRefresh = false}) async {
+    if (_allExtensions.isEmpty &&
+        _installedExtensions.isEmpty &&
+        !_isLoadingExtensions) {
+      setState(() => _isLoadingExtensions = true);
+    }
+
+    if (!forceRefresh && _allExtensions.isEmpty) {
+      final cachedFuture = RepoService.getCachedAllExtensions();
+      final installedFuture = RepoService.getInstalledExtensions();
+      final d1Future = RepoService.getDefaultSourceId(1);
+      final d0Future = RepoService.getDefaultSourceId(0);
+      final d2Future = RepoService.getDefaultSourceId(2);
+      final results = await Future.wait([
+        cachedFuture,
+        installedFuture,
+        d1Future,
+        d0Future,
+        d2Future,
+      ]);
+      if (!mounted) return;
+      final cached = results[0] as List<ExtSource>;
+      final installed = results[1] as List<ExtSource>;
+      if (cached.isNotEmpty || installed.isNotEmpty) {
+        setState(() {
+          _allExtensions = cached;
+          _allById = {for (final e in cached) e.id: e};
+          _installedExtensions = installed;
+          _installedIds = installed.map((e) => e.id).toSet();
+          _defaultSourceIds = {
+            1: results[2] as int?,
+            0: results[3] as int?,
+            2: results[4] as int?,
+          };
+          _isLoadingExtensions = false;
+          _isRefreshingExtensions = true;
+          _rebuildExtensionList();
+        });
+      }
+    }
+
+    if (mounted) {
+      setState(() {
+        if (_allExtensions.isEmpty && _installedExtensions.isEmpty) {
+          _isLoadingExtensions = true;
+        } else {
+          _isRefreshingExtensions = true;
+        }
+      });
+    }
+
     try {
-      final all = await RepoService.fetchAllExtensions();
-      final installed = await RepoService.getInstalledExtensions();
-      final defaultAnime = await RepoService.getDefaultSourceId(1);
-      final defaultManga = await RepoService.getDefaultSourceId(0);
-      final defaultNovel = await RepoService.getDefaultSourceId(2);
+      final results = await Future.wait([
+        RepoService.fetchAllExtensions(forceRefresh: forceRefresh),
+        RepoService.getInstalledExtensions(),
+        RepoService.getDefaultSourceId(1),
+        RepoService.getDefaultSourceId(0),
+        RepoService.getDefaultSourceId(2),
+      ]);
+      if (!mounted) return;
+      final all = results[0] as List<ExtSource>;
+      final installed = results[1] as List<ExtSource>;
       setState(() {
         _installedExtensions = installed;
+        _installedIds = installed.map((e) => e.id).toSet();
         _allExtensions = all;
-        _defaultSourceIds = {1: defaultAnime, 0: defaultManga, 2: defaultNovel};
+        _allById = {for (final e in all) e.id: e};
+        _defaultSourceIds = {
+          1: results[2] as int?,
+          0: results[3] as int?,
+          2: results[4] as int?,
+        };
+        _rebuildExtensionList();
       });
     } catch (e) {
       if (mounted) {
@@ -81,7 +214,12 @@ class _ExtensionsPageState extends State<ExtensionsPage>
         );
       }
     } finally {
-      setState(() => _isLoadingExtensions = false);
+      if (mounted) {
+        setState(() {
+          _isLoadingExtensions = false;
+          _isRefreshingExtensions = false;
+        });
+      }
     }
   }
 
@@ -92,7 +230,7 @@ class _ExtensionsPageState extends State<ExtensionsPage>
         Fluttertoast.showToast(msg: context.l10n.repositoryAddedSuccessfully);
       }
       _loadRepos();
-      _loadExtensions();
+      _loadExtensions(forceRefresh: false);
     } catch (e) {
       if (mounted) {
         Fluttertoast.showToast(
@@ -110,7 +248,7 @@ class _ExtensionsPageState extends State<ExtensionsPage>
         Fluttertoast.showToast(msg: context.l10n.repositoryRemoved);
       }
       _loadRepos();
-      _loadExtensions();
+      _loadExtensions(forceRefresh: false);
     } catch (e) {
       if (mounted) {
         Fluttertoast.showToast(
@@ -121,6 +259,8 @@ class _ExtensionsPageState extends State<ExtensionsPage>
   }
 
   Future<void> _installExtension(ExtSource ext) async {
+    if (_installingIds.contains(ext.id)) return;
+    setState(() => _installingIds.add(ext.id));
     try {
       Fluttertoast.showToast(msg: context.l10n.installingExtension(ext.name));
       await RepoService.installExtension(ext);
@@ -128,13 +268,18 @@ class _ExtensionsPageState extends State<ExtensionsPage>
       Fluttertoast.showToast(
         msg: context.l10n.extensionInstalledSuccessfully(ext.name),
       );
-      _loadExtensions();
+      await _reloadInstalledOnly();
     } catch (e) {
       if (!mounted) return;
-      Fluttertoast.showToast(
-        msg: context.l10n.failedToInstallExtension(ext.name, e.toString()),
-        toastLength: Toast.LENGTH_LONG,
+      final msg = context.l10n.failedToInstallExtension(ext.name, e.toString());
+      Fluttertoast.showToast(msg: msg, toastLength: Toast.LENGTH_LONG);
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(msg), duration: const Duration(seconds: 5)),
       );
+    } finally {
+      if (mounted) {
+        setState(() => _installingIds.remove(ext.id));
+      }
     }
   }
 
@@ -143,7 +288,7 @@ class _ExtensionsPageState extends State<ExtensionsPage>
       await RepoService.uninstallExtension(ext);
       if (!mounted) return;
       Fluttertoast.showToast(msg: context.l10n.extensionUninstalled(ext.name));
-      _loadExtensions();
+      _reloadInstalledOnly();
     } catch (e) {
       if (!mounted) return;
       Fluttertoast.showToast(
@@ -184,7 +329,8 @@ class _ExtensionsPageState extends State<ExtensionsPage>
                     controller: controller,
                     decoration: InputDecoration(
                       labelText: context.l10n.repositoryUrl,
-                      hintText: 'https://example.com/index.json',
+                      hintText:
+                          'https://example.com/index.min.json or index.pb',
                       border: const OutlineInputBorder(),
                     ),
                     keyboardType: TextInputType.url,
@@ -307,53 +453,12 @@ class _ExtensionsPageState extends State<ExtensionsPage>
       );
     }
 
-    bool filterMatch(ExtSource ext) {
-      final isAnime = ext.isAnime;
-      final isManga = ext.isManga;
-      final isNovel = ext.isNovel;
-      if (_selectedType == 'anime' && !isAnime) return false;
-      if (_selectedType == 'manga' && !isManga) return false;
-      if (_selectedType == 'novel' && !isNovel) return false;
-      final query = _searchQuery.toLowerCase();
-      if (query.isEmpty) return true;
-      return ext.name.toLowerCase().contains(query) ||
-          ext.lang.toLowerCase().contains(query) ||
-          (ext.isNovel ? 'novel' : (ext.isManga ? 'manga' : 'anime')).contains(
-            query,
-          );
-    }
-
-    final installed = _installedExtensions.where(filterMatch).toList();
-    final available = _allExtensions
-        .where((ext) => !_installedExtensions.any((e) => e.id == ext.id))
-        .where(filterMatch)
-        .toList();
-
-    final List<_ExtListItem> items = [];
-    if (installed.isNotEmpty) {
-      items.add(_ExtListItem.header('installed'));
-      for (final ext in installed) {
-        items.add(_ExtListItem.extension(ext));
-      }
-    }
-
-    final grouped = <String, List<ExtSource>>{};
-    for (final ext in available) {
-      final lang = ext.lang.toUpperCase();
-      grouped.putIfAbsent(lang, () => []).add(ext);
-    }
-
-    final sortedLangs = grouped.keys.toList()..sort();
-
-    for (final lang in sortedLangs) {
-      items.add(_ExtListItem.header(lang));
-      for (final ext in grouped[lang]!) {
-        items.add(_ExtListItem.extension(ext));
-      }
-    }
+    final items = _items;
 
     return Column(
       children: [
+        if (_isRefreshingExtensions)
+          const LinearProgressIndicator(minHeight: 2),
         Padding(
           padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
           child: SearchBar(
@@ -372,16 +477,23 @@ class _ExtensionsPageState extends State<ExtensionsPage>
                 IconButton(
                   icon: const Icon(Icons.clear),
                   onPressed: () {
+                    _searchDebounce?.cancel();
                     setState(() {
                       _searchController.clear();
                       _searchQuery = '';
+                      _rebuildExtensionList();
                     });
                   },
                 ),
             ],
             onChanged: (value) {
-              setState(() {
-                _searchQuery = value.trim();
+              _searchDebounce?.cancel();
+              _searchDebounce = Timer(const Duration(milliseconds: 100), () {
+                if (!mounted) return;
+                setState(() {
+                  _searchQuery = value.trim();
+                  _rebuildExtensionList();
+                });
               });
             },
           ),
@@ -397,21 +509,30 @@ class _ExtensionsPageState extends State<ExtensionsPage>
                   label: context.l10n.anime,
                   icon: Icons.tv_rounded,
                   selected: _selectedType == 'anime',
-                  onTap: () => setState(() => _selectedType = 'anime'),
+                  onTap: () => setState(() {
+                    _selectedType = 'anime';
+                    _rebuildExtensionList();
+                  }),
                 ),
                 const SizedBox(width: 16),
                 _TypeChip(
                   label: context.l10n.manga,
                   icon: Icons.menu_book_rounded,
                   selected: _selectedType == 'manga',
-                  onTap: () => setState(() => _selectedType = 'manga'),
+                  onTap: () => setState(() {
+                    _selectedType = 'manga';
+                    _rebuildExtensionList();
+                  }),
                 ),
                 const SizedBox(width: 16),
                 _TypeChip(
                   label: context.l10n.novel,
                   icon: Icons.auto_stories_rounded,
                   selected: _selectedType == 'novel',
-                  onTap: () => setState(() => _selectedType = 'novel'),
+                  onTap: () => setState(() {
+                    _selectedType = 'novel';
+                    _rebuildExtensionList();
+                  }),
                 ),
               ],
             ),
@@ -419,36 +540,45 @@ class _ExtensionsPageState extends State<ExtensionsPage>
         ),
         Expanded(
           child: items.isEmpty
-              ? Center(
-                  child: Column(
-                    mainAxisAlignment: MainAxisAlignment.center,
-                    children: [
-                      Icon(
-                        _searchQuery.isNotEmpty
-                            ? Icons.search_off_outlined
-                            : Icons.extension_off_outlined,
-                        size: 64,
-                        color: Colors.grey.shade400,
-                      ),
-                      const SizedBox(height: 16),
-                      Text(
-                        _searchQuery.isNotEmpty
-                            ? context.l10n.noExtensionsFound
-                            : context.l10n.noTypeExtensionsAvailable(
-                                _selectedType.toUpperCase(),
-                              ),
-                        style: const TextStyle(
-                          fontSize: 16,
-                          color: Colors.grey,
+              ? (_isRefreshingExtensions
+                    ? Center(
+                        child: CircularProgressIndicator.adaptive(
+                          valueColor: AlwaysStoppedAnimation<Color>(
+                            Theme.of(context).colorScheme.primary,
+                          ),
                         ),
-                      ),
-                    ],
-                  ),
-                )
+                      )
+                    : Center(
+                        child: Column(
+                          mainAxisAlignment: MainAxisAlignment.center,
+                          children: [
+                            Icon(
+                              _searchQuery.isNotEmpty
+                                  ? Icons.search_off_outlined
+                                  : Icons.extension_off_outlined,
+                              size: 64,
+                              color: Colors.grey.shade400,
+                            ),
+                            const SizedBox(height: 16),
+                            Text(
+                              _searchQuery.isNotEmpty
+                                  ? context.l10n.noExtensionsFound
+                                  : context.l10n.noTypeExtensionsAvailable(
+                                      _selectedType.toUpperCase(),
+                                    ),
+                              style: const TextStyle(
+                                fontSize: 16,
+                                color: Colors.grey,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ))
               : RefreshIndicator(
-                  onRefresh: _loadExtensions,
+                  onRefresh: () => _loadExtensions(forceRefresh: true),
                   child: ListView.builder(
                     itemCount: items.length,
+                    addAutomaticKeepAlives: false,
                     padding: const EdgeInsets.only(bottom: 16),
                     itemBuilder: (context, index) {
                       final item = items[index];
@@ -456,12 +586,8 @@ class _ExtensionsPageState extends State<ExtensionsPage>
                         return _buildLanguageHeader(item.lang!);
                       }
                       final ext = item.ext!;
-                      final isInst = _installedExtensions.any(
-                        (e) => e.id == ext.id,
-                      );
-                      final repoExt = _allExtensions
-                          .where((e) => e.id == ext.id)
-                          .firstOrNull;
+                      final isInst = _installedIds.contains(ext.id);
+                      final repoExt = _allById[ext.id];
                       final needsUpdate =
                           isInst &&
                           repoExt != null &&
@@ -559,6 +685,7 @@ class _ExtensionsPageState extends State<ExtensionsPage>
   }
 
   Widget _buildExtensionCard(ExtSource ext, bool isInst, bool needsUpdate) {
+    final bool isInstalling = _installingIds.contains(ext.id);
     final actionButtons = Row(
       mainAxisSize: MainAxisSize.min,
       children: [
@@ -570,7 +697,16 @@ class _ExtensionsPageState extends State<ExtensionsPage>
           ),
           const SizedBox(width: 4),
         ],
-        if (!isInst)
+        if (isInstalling)
+          const Padding(
+            padding: EdgeInsets.symmetric(horizontal: 16, vertical: 6),
+            child: SizedBox(
+              width: 20,
+              height: 20,
+              child: CircularProgressIndicator.adaptive(strokeWidth: 2),
+            ),
+          )
+        else if (!isInst)
           ElevatedButton.icon(
             onPressed: () => _installExtension(ext),
             icon: const Icon(Icons.download, size: 16),
@@ -654,6 +790,7 @@ class _ExtensionsPageState extends State<ExtensionsPage>
                 ),
               ),
             ),
+            _buildEcosystemChip(context, ext.appLabel),
             if (ext.isNsfw)
               Container(
                 padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
@@ -816,6 +953,25 @@ class _ExtensionsPageState extends State<ExtensionsPage>
     );
   }
 
+  Widget _buildEcosystemChip(BuildContext context, String label) {
+    final colorScheme = Theme.of(context).colorScheme;
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+      decoration: BoxDecoration(
+        color: colorScheme.primaryContainer,
+        borderRadius: BorderRadius.circular(4),
+      ),
+      child: Text(
+        label,
+        style: TextStyle(
+          fontSize: 11,
+          fontWeight: FontWeight.bold,
+          color: colorScheme.onPrimaryContainer,
+        ),
+      ),
+    );
+  }
+
   Widget _buildReposTab() {
     return Scaffold(
       floatingActionButton: FloatingActionButton.extended(
@@ -886,9 +1042,18 @@ class _ExtensionsPageState extends State<ExtensionsPage>
                       horizontal: 16,
                       vertical: 8,
                     ),
-                    title: Text(
-                      repo.name,
-                      style: const TextStyle(fontWeight: FontWeight.bold),
+                    title: Row(
+                      children: [
+                        Flexible(
+                          child: Text(
+                            repo.name,
+                            style: const TextStyle(fontWeight: FontWeight.bold),
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        _buildEcosystemChip(context, repo.ecosystemLabel),
+                      ],
                     ),
                     subtitle: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,

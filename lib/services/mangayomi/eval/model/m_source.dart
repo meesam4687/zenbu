@@ -126,4 +126,4 @@ class MSource {
   };
 }
 
-enum SourceCodeLanguage { dart, javascript, mihon, lnreader }
+enum SourceCodeLanguage { dart, javascript, mihon, lnreader, aniyomi }

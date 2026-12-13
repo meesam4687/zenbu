@@ -1,12 +1,17 @@
 import 'dart:convert';
+import 'dart:io';
+import 'dart:typed_data';
 import 'package:http/http.dart' as http;
+import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:zenbu/services/extension_repo_parser.dart';
 import 'package:zenbu/services/mangayomi/models/extensions_models.dart';
 import 'package:zenbu/services/mangayomi/eval/model/m_source.dart';
 import 'package:zenbu/services/mangayomi/eval/interface.dart';
 import 'package:zenbu/services/mangayomi/eval/dart/service.dart';
 import 'package:zenbu/services/mangayomi/eval/javascript/service.dart';
 import 'package:zenbu/services/mangayomi/eval/lnreader/service.dart';
+import 'package:zenbu/services/native_extension_service.dart';
 
 import 'package:zenbu/services/local_source_service.dart';
 import 'package:zenbu/services/mangayomi/eval/model/filter.dart';
@@ -20,6 +25,59 @@ class RepoService {
   static const String _installedKey = 'ext_installed';
   static const String _sourceCodePrefix = 'ext_source_code_';
   static const String _defaultSourceKeyPrefix = 'ext_default_source_';
+  static const Duration _memoryCacheTtl = Duration(minutes: 15);
+  static final Map<String, ({DateTime fetchedAt, List<ExtSource> items})>
+  _memRepoCache = {};
+
+  static Future<File> _repoCacheFile(String jsonUrl) async {
+    final dir = await getTemporaryDirectory();
+    final cacheDir = Directory('${dir.path}/repo_cache');
+    if (!await cacheDir.exists()) {
+      await cacheDir.create(recursive: true);
+    }
+    return File('${cacheDir.path}/${ExtSource.stablePackageId(jsonUrl)}.bin');
+  }
+
+  static Future<void> _writeRepoCache(
+    String jsonUrl,
+    List<ExtSource> extensions, {
+    Uint8List? rawBytes,
+  }) async {
+    _memRepoCache[jsonUrl] = (fetchedAt: DateTime.now(), items: extensions);
+    if (rawBytes == null || rawBytes.isEmpty) return;
+    try {
+      final file = await _repoCacheFile(jsonUrl);
+      await file.writeAsBytes(rawBytes, flush: true);
+    } catch (_) {}
+  }
+
+  static Future<List<ExtSource>?> _readRepoCache(
+    String jsonUrl, {
+    String? repoName,
+    String? repoWebsite,
+  }) async {
+    final mem = _memRepoCache[jsonUrl];
+    if (mem != null) return mem.items;
+    try {
+      final file = await _repoCacheFile(jsonUrl);
+      if (!await file.exists()) return null;
+      final bytes = await file.readAsBytes();
+      final parsed = await ExtensionRepoParser.parseRawBytes(
+        jsonUrl,
+        bytes,
+        customName: repoName,
+        customWebsite: repoWebsite,
+      );
+      final stat = await file.stat();
+      _memRepoCache[jsonUrl] = (
+        fetchedAt: stat.modified,
+        items: parsed.extensions,
+      );
+      return parsed.extensions;
+    } catch (_) {
+      return null;
+    }
+  }
 
   static int getSourceType(ExtSource ext) {
     if (ext.isNovel) return 2;
@@ -60,40 +118,25 @@ class RepoService {
       throw Exception('Repository already exists');
     }
 
-    final res = await http.get(Uri.parse(url));
-    if (res.statusCode != 200) {
-      throw Exception(
-        'Failed to fetch repository list (HTTP ${res.statusCode})',
-      );
+    final parsed = await ExtensionRepoParser.fetchAndParse(
+      url,
+      customName: customName,
+      customWebsite: customWebsite,
+    );
+
+    if (repos.any((r) => r.jsonUrl == parsed.repo.jsonUrl)) {
+      throw Exception('Repository already exists');
     }
 
-    final List parsed = json.decode(res.body);
-    if (parsed.isEmpty || parsed.first['name'] == null) {
-      throw Exception('Invalid repository index format');
-    }
-
-    String name = customName ?? 'Community Repo';
-    String website = customWebsite ?? '';
-    if (customName == null) {
-      try {
-        final match = RegExp(r'^(.*)/[^/]+\.json$').firstMatch(url);
-        if (match != null) {
-          final parentUrl = match.group(1)!;
-          final metaRes = await http.get(Uri.parse('$parentUrl/repo.json'));
-          if (metaRes.statusCode == 200) {
-            final meta = json.decode(metaRes.body);
-            name = meta['name'] ?? meta['meta']?['name'] ?? name;
-            website = meta['website'] ?? meta['meta']?['website'] ?? website;
-          }
-        }
-      } catch (_) {}
-    }
-
-    final newRepo = ExtRepo(name: name, website: website, jsonUrl: url);
-    repos.add(newRepo);
+    repos.add(parsed.repo);
 
     final rawList = repos.map((e) => json.encode(e.toJson())).toList();
     await prefs.setStringList(_reposKey, rawList);
+    await _writeRepoCache(
+      parsed.repo.jsonUrl,
+      parsed.extensions,
+      rawBytes: parsed.rawBytes,
+    );
   }
 
   static Future<void> deleteRepo(String url) async {
@@ -102,33 +145,84 @@ class RepoService {
     repos.removeWhere((r) => r.jsonUrl == url);
     final rawList = repos.map((e) => json.encode(e.toJson())).toList();
     await prefs.setStringList(_reposKey, rawList);
+    _memRepoCache.remove(url);
+    try {
+      final file = await _repoCacheFile(url);
+      if (await file.exists()) await file.delete();
+      final legacyJson = File(
+        '${file.parent.path}/${ExtSource.stablePackageId(url)}.json',
+      );
+      if (await legacyJson.exists()) await legacyJson.delete();
+    } catch (_) {}
   }
 
-  static Future<List<ExtSource>> fetchExtensionsFromRepo(ExtRepo repo) async {
-    final res = await http.get(Uri.parse(repo.jsonUrl));
-    if (res.statusCode != 200) {
-      return [];
+  static Future<List<ExtSource>> fetchExtensionsFromRepo(
+    ExtRepo repo, {
+    bool forceRefresh = false,
+  }) async {
+    if (!forceRefresh) {
+      final mem = _memRepoCache[repo.jsonUrl];
+      if (mem != null &&
+          DateTime.now().difference(mem.fetchedAt) < _memoryCacheTtl) {
+        return mem.items;
+      }
     }
-    final List parsed = json.decode(res.body);
-    return parsed.map((e) {
-      final map = Map<String, dynamic>.from(e);
-      // Map itemType: 0 (manga), 1 (anime), 2 (novel)
-      return ExtSource.fromJson(map);
-    }).toList();
+    try {
+      final parsed = await ExtensionRepoParser.fetchAndParse(
+        repo.jsonUrl,
+        customName: repo.name,
+        customWebsite: repo.website,
+      );
+      await _writeRepoCache(
+        repo.jsonUrl,
+        parsed.extensions,
+        rawBytes: parsed.rawBytes,
+      );
+      return parsed.extensions;
+    } catch (_) {
+      return await _readRepoCache(
+            repo.jsonUrl,
+            repoName: repo.name,
+            repoWebsite: repo.website,
+          ) ??
+          [];
+    }
   }
 
-  static Future<List<ExtSource>> fetchAllExtensions() async {
+  static Future<List<ExtSource>> getCachedAllExtensions() async {
     final repos = await getRepos();
+    if (repos.isEmpty) return [];
+    final lists = await Future.wait(
+      repos.map(
+        (r) =>
+            _readRepoCache(r.jsonUrl, repoName: r.name, repoWebsite: r.website),
+      ),
+    );
+    return _deduplicate(lists.whereType<List<ExtSource>>());
+  }
+
+  static Future<List<ExtSource>> fetchAllExtensions({
+    bool forceRefresh = false,
+  }) async {
+    final repos = await getRepos();
+    if (repos.isEmpty) return [];
+    final lists = await Future.wait(
+      repos.map(
+        (repo) => fetchExtensionsFromRepo(repo, forceRefresh: forceRefresh),
+      ),
+    );
+    return _deduplicate(lists);
+  }
+
+  static List<ExtSource> _deduplicate(Iterable<List<ExtSource>> lists) {
     final List<ExtSource> all = [];
-    for (final repo in repos) {
-      try {
-        final extList = await fetchExtensionsFromRepo(repo);
-        for (final ext in extList) {
-          if (!all.any((e) => e.id == ext.id)) {
-            all.add(ext);
-          }
+    final Set<int> seenIds = {};
+    for (final extList in lists) {
+      for (final ext in extList) {
+        if (seenIds.add(ext.id)) {
+          all.add(ext);
         }
-      } catch (_) {}
+      }
     }
     return all;
   }
@@ -152,20 +246,89 @@ class RepoService {
   static Future<void> installExtension(ExtSource source) async {
     final prefs = await SharedPreferences.getInstance();
 
-    final res = await http.get(Uri.parse(source.sourceCodeUrl));
-    if (res.statusCode != 200) {
-      throw Exception(
-        'Failed to download extension source code (HTTP ${res.statusCode})',
-      );
+    ExtSource installedSource = source;
+    if (source.isApkExtension) {
+      if (!Platform.isAndroid) {
+        throw Exception(
+          '${source.appLabel} APK extensions are only supported on Android.',
+        );
+      }
+      if (source.sourceCodeUrl.isEmpty) {
+        throw Exception('Extension APK download URL is empty.');
+      }
+      final res = await http
+          .get(Uri.parse(source.sourceCodeUrl))
+          .timeout(const Duration(seconds: 30));
+      if (res.statusCode != 200) {
+        throw Exception(
+          'Failed to download extension APK (HTTP ${res.statusCode})',
+        );
+      }
+
+      final tempDir = await getTemporaryDirectory();
+      final safePkg = source.pkgName.isNotEmpty
+          ? source.pkgName
+          : 'ext_${source.id}';
+      final tmpApk = File('${tempDir.path}/$safePkg.apk');
+      await tmpApk.writeAsBytes(res.bodyBytes, flush: true);
+
+      try {
+        final info = await NativeExtensionService.installApk(
+          pkgName: source.pkgName,
+          filePath: tmpApk.path,
+        );
+        final resolvedPkg = info['pkgName']?.toString() ?? source.pkgName;
+        final resolvedEco = info['ecosystem']?.toString() ?? source.ecosystem;
+        final rawSources = (info['sources'] as List?) ?? const [];
+        final resolvedSubs = rawSources
+            .whereType<Map>()
+            .map((e) => Map<String, dynamic>.from(e))
+            .toList();
+        final firstSub = resolvedSubs.isNotEmpty ? resolvedSubs.first : null;
+
+        installedSource = ExtSource(
+          name: source.name,
+          id: source.id,
+          baseUrl: source.baseUrl.isNotEmpty
+              ? source.baseUrl
+              : (firstSub?['baseUrl']?.toString() ?? ''),
+          lang: source.lang,
+          version: source.version,
+          sourceCodeUrl: source.sourceCodeUrl,
+          iconUrl: source.iconUrl,
+          itemType: resolvedEco == 'aniyomi' ? 1 : 0,
+          isManga: resolvedEco != 'aniyomi',
+          isNsfw: source.isNsfw,
+          sourceCodeLanguage: resolvedEco == 'aniyomi' ? 4 : 2,
+          pkgName: resolvedPkg,
+          sourceId: source.sourceId.isNotEmpty
+              ? source.sourceId
+              : (firstSub?['id']?.toString() ?? ''),
+          ecosystem: resolvedEco,
+          subSources: resolvedSubs.isNotEmpty
+              ? resolvedSubs
+              : source.subSources,
+        );
+      } finally {
+        if (await tmpApk.exists()) {
+          await tmpApk.delete();
+        }
+      }
+    } else {
+      final res = await http.get(Uri.parse(source.sourceCodeUrl));
+      if (res.statusCode != 200) {
+        throw Exception(
+          'Failed to download extension source code (HTTP ${res.statusCode})',
+        );
+      }
+      final sourceCode = res.body;
+      installedSource.sourceCode = sourceCode;
+      await prefs.setString('$_sourceCodePrefix${source.id}', sourceCode);
     }
-    final sourceCode = res.body;
 
     final installed = await getInstalledExtensions();
-    installed.removeWhere((e) => e.id == source.id);
-    source.sourceCode = sourceCode;
-    installed.add(source);
-
-    await prefs.setString('$_sourceCodePrefix${source.id}', sourceCode);
+    installed.removeWhere((e) => e.id == installedSource.id);
+    installed.add(installedSource);
 
     final rawList = installed.map((e) {
       final copy = e.toJson()..remove('sourceCode');
@@ -179,7 +342,13 @@ class RepoService {
     final installed = await getInstalledExtensions();
     installed.removeWhere((e) => e.id == source.id);
 
-    await prefs.remove('$_sourceCodePrefix${source.id}');
+    if (source.isApkExtension &&
+        Platform.isAndroid &&
+        source.pkgName.isNotEmpty) {
+      await NativeExtensionService.uninstallApk(source.pkgName);
+    } else {
+      await prefs.remove('$_sourceCodePrefix${source.id}');
+    }
 
     final rawList = installed.map((e) {
       final copy = e.toJson()..remove('sourceCode');
@@ -200,12 +369,6 @@ class RepoService {
     }
 
     final prefs = await SharedPreferences.getInstance();
-    final sourceCode = prefs.getString('$_sourceCodePrefix${source.id}');
-    if (sourceCode == null || sourceCode.isEmpty) {
-      throw Exception(
-        'Extension source code not found. Please install/re-install it.',
-      );
-    }
 
     final Map<String, dynamic> userPrefs = {};
     final prefix = 'ext_pref_${source.id}_';
@@ -220,6 +383,46 @@ class RepoService {
           } catch (_) {}
         }
       }
+    }
+
+    if (source.isApkExtension) {
+      if (!Platform.isAndroid) {
+        throw Exception(
+          '${source.appLabel} extensions are only supported on Android.',
+        );
+      }
+      final selectedSubSourceId =
+          userPrefs['__subsource_id']?.toString() ?? source.sourceId;
+      final mSource = Source(
+        id: source.id,
+        name: source.name,
+        baseUrl: source.baseUrl,
+        lang: source.lang,
+        isNsfw: source.isNsfw,
+        sourceCodeUrl: source.sourceCodeUrl,
+        iconUrl: source.iconUrl,
+        isManga: source.isManga,
+        version: source.version,
+        sourceCodeLanguage: source.isAniyomi
+            ? SourceCodeLanguage.aniyomi
+            : SourceCodeLanguage.mihon,
+      );
+      final nativeService = NativeExtensionService(
+        mSource,
+        pkgName: source.pkgName,
+        ecosystem: source.ecosystem,
+        sourceId: selectedSubSourceId,
+        userPrefs: userPrefs,
+      );
+      await nativeService.warmUp();
+      return nativeService;
+    }
+
+    final sourceCode = prefs.getString('$_sourceCodePrefix${source.id}');
+    if (sourceCode == null || sourceCode.isEmpty) {
+      throw Exception(
+        'Extension source code not found. Please install/re-install it.',
+      );
     }
 
     final mSource = Source(
@@ -261,6 +464,36 @@ class RepoService {
   static Future<List<dynamic>> getExtensionPreferences(ExtSource source) async {
     final service = await loadExtensionEngine(source);
     try {
+      if (service is NativeExtensionService) {
+        final prefs = await service.getSourcePreferencesAsync();
+        final list = prefs.map((e) => e.toJson()).toList();
+        if (source.subSources.length > 1) {
+          final entries = source.subSources
+              .map(
+                (s) =>
+                    '${s['name'] ?? source.name} (${(s['lang'] ?? 'all').toString().toUpperCase()})',
+              )
+              .toList();
+          final entryValues = source.subSources
+              .map((s) => s['id']?.toString() ?? '')
+              .toList();
+          final currIdx = entryValues.indexOf(source.sourceId);
+          list.insert(0, {
+            'id': '__subsource_id'.hashCode,
+            'sourceId': source.id,
+            'key': '__subsource_id',
+            'listPreference': {
+              'title': 'Source Language',
+              'summary':
+                  'Select which source/language inside this extension to use',
+              'valueIndex': currIdx >= 0 ? currIdx : 0,
+              'entries': entries,
+              'entryValues': entryValues,
+            },
+          });
+        }
+        return list;
+      }
       final prefs = service.getSourcePreferences();
       return prefs.map((e) => e.toJson()).toList();
     } finally {

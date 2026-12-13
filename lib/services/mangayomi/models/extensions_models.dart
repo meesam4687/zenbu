@@ -2,14 +2,28 @@ class ExtRepo {
   final String name;
   final String website;
   final String jsonUrl;
+  final String ecosystem;
 
-  ExtRepo({required this.name, required this.website, required this.jsonUrl});
+  ExtRepo({
+    required this.name,
+    required this.website,
+    required this.jsonUrl,
+    this.ecosystem = 'mangayomi',
+  });
+
+  String get ecosystemLabel => switch (ecosystem) {
+    'mihon' => 'Mihon',
+    'aniyomi' => 'Aniyomi',
+    'lnreader' => 'LNReader',
+    _ => 'Mangayomi',
+  };
 
   factory ExtRepo.fromJson(Map<String, dynamic> json) {
     return ExtRepo(
       name: json['meta']?['name'] ?? json['name'] ?? 'Unknown Repo',
       website: json['meta']?['website'] ?? json['website'] ?? '',
       jsonUrl: json['jsonUrl'] ?? '',
+      ecosystem: json['ecosystem']?.toString() ?? 'mangayomi',
     );
   }
 
@@ -17,6 +31,7 @@ class ExtRepo {
     'name': name,
     'website': website,
     'jsonUrl': jsonUrl,
+    'ecosystem': ecosystem,
   };
 
   @override
@@ -43,6 +58,10 @@ class ExtSource {
   final String dateFormat;
   final String dateFormatLocale;
   final int sourceCodeLanguage;
+  final String pkgName;
+  final String sourceId;
+  final String ecosystem;
+  final List<Map<String, dynamic>> subSources;
 
   ExtSource({
     required this.name,
@@ -60,11 +79,51 @@ class ExtSource {
     this.dateFormat = '',
     this.dateFormatLocale = '',
     this.sourceCodeLanguage = 1,
-  }) : itemType = itemType ?? (isManga == false ? 1 : 0);
+    this.pkgName = '',
+    this.sourceId = '',
+    String? ecosystem,
+    this.subSources = const [],
+  }) : itemType = itemType ?? (isManga == false ? 1 : 0),
+       ecosystem =
+           ecosystem ??
+           (sourceCodeLanguage == 2
+               ? 'mihon'
+               : sourceCodeLanguage == 4
+               ? 'aniyomi'
+               : sourceCodeLanguage == 3
+               ? 'lnreader'
+               : 'mangayomi');
 
   bool get isNovel => itemType == 2 || sourceCodeLanguage == 3;
   bool get isAnime => itemType == 1;
   bool get isManga => itemType == 0;
+  bool get isMihon => ecosystem == 'mihon' || sourceCodeLanguage == 2;
+  bool get isAniyomi => ecosystem == 'aniyomi' || sourceCodeLanguage == 4;
+  bool get isApkExtension => isMihon || isAniyomi;
+
+  String get appLabel => switch (ecosystem) {
+    'mihon' => 'Mihon',
+    'aniyomi' => 'Aniyomi',
+    'lnreader' => 'LNReader',
+    _ => 'Mangayomi',
+  };
+
+  static int stablePackageId(String pkgName) {
+    int hash = 0x811c9dc5;
+    for (final unit in pkgName.codeUnits) {
+      hash ^= unit;
+      hash = (hash * 0x01000193) & 0x7fffffff;
+    }
+    return hash == 0 ? 1 : hash;
+  }
+
+  static final RegExp _namePrefixRegex = RegExp(
+    r'^(Tachiyomi|Aniyomi|Mihon|Anikku):\s*',
+  );
+
+  static String cleanExtensionName(String raw) {
+    return raw.replaceFirst(_namePrefixRegex, '').trim();
+  }
 
   static String convertLnreaderLang(dynamic langOrMap) {
     final lang = langOrMap is Map ? langOrMap['lang'] : langOrMap;
@@ -110,7 +169,63 @@ class ExtSource {
     return "all";
   }
 
-  factory ExtSource.fromJson(Map<String, dynamic> json) {
+  factory ExtSource.fromJson(Map<String, dynamic> json, {String? repoBaseUrl}) {
+    final bool isTachiyomiLegacy =
+        json.containsKey('pkg') && json.containsKey('apk');
+    if (isTachiyomiLegacy) {
+      final pkg = json['pkg']?.toString() ?? '';
+      final apk = json['apk']?.toString() ?? '';
+      final rawName = json['name']?.toString() ?? pkg;
+      final isAniyomiPkg =
+          pkg.startsWith('eu.kanade.tachiyomi.animeextension') ||
+          apk.startsWith('aniyomi-') ||
+          rawName.startsWith('Aniyomi:');
+      final rawSources = (json['sources'] as List?) ?? const [];
+      final sources = rawSources
+          .whereType<Map>()
+          .map(
+            (s) => {
+              'id': s['id']?.toString() ?? '',
+              'name': s['name']?.toString() ?? '',
+              'lang': s['lang']?.toString() ?? json['lang']?.toString() ?? '',
+              'baseUrl': s['baseUrl']?.toString() ?? '',
+            },
+          )
+          .toList();
+      final firstSrc = sources.isNotEmpty ? sources.first : null;
+      final base = repoBaseUrl ?? '';
+      final apkUrl = apk.startsWith('http')
+          ? apk
+          : (base.isNotEmpty ? '$base/apk/$apk' : apk);
+      final rawIcon = json['icon']?.toString() ?? json['iconUrl']?.toString();
+      final iconUrl = (rawIcon != null && rawIcon.isNotEmpty)
+          ? (rawIcon.startsWith('http')
+                ? rawIcon
+                : (base.isNotEmpty ? '$base/icon/$rawIcon' : rawIcon))
+          : (base.isNotEmpty && pkg.isNotEmpty ? '$base/icon/$pkg.png' : '');
+      final nsfwVal = json['nsfw'];
+      final isNsfw = nsfwVal == 1 || nsfwVal == true || nsfwVal == '1';
+
+      return ExtSource(
+        name: cleanExtensionName(rawName),
+        id: stablePackageId(pkg),
+        baseUrl: firstSrc?['baseUrl']?.toString() ?? '',
+        lang:
+            json['lang']?.toString() ?? firstSrc?['lang']?.toString() ?? 'all',
+        version: json['version']?.toString() ?? '',
+        sourceCodeUrl: apkUrl,
+        iconUrl: iconUrl,
+        itemType: isAniyomiPkg ? 1 : 0,
+        isManga: !isAniyomiPkg,
+        isNsfw: isNsfw,
+        sourceCodeLanguage: isAniyomiPkg ? 4 : 2,
+        pkgName: pkg,
+        sourceId: firstSrc?['id']?.toString() ?? '',
+        ecosystem: isAniyomiPkg ? 'aniyomi' : 'mihon',
+        subSources: sources,
+      );
+    }
+
     final bool isLnreaderPlugin =
         (json['id'] is String && int.tryParse(json['id'].toString()) == null) &&
         (json['site'] != null || json['url'] != null);
@@ -154,6 +269,14 @@ class ExtSource {
         ? convertLnreaderLang(json['lang'])
         : (json['lang']?.toString() ?? '');
 
+    final String? savedEcosystem = json['ecosystem']?.toString();
+    final List<Map<String, dynamic>> parsedSubSources =
+        (json['subSources'] as List?)
+            ?.whereType<Map>()
+            .map((e) => Map<String, dynamic>.from(e))
+            .toList() ??
+        const [];
+
     return ExtSource(
       name: json['name'] ?? '',
       id: id,
@@ -170,6 +293,10 @@ class ExtSource {
       dateFormat: json['dateFormat'] ?? '',
       dateFormatLocale: json['dateFormatLocale'] ?? '',
       sourceCodeLanguage: sourceLang,
+      pkgName: json['pkgName']?.toString() ?? '',
+      sourceId: json['sourceId']?.toString() ?? '',
+      ecosystem: savedEcosystem,
+      subSources: parsedSubSources,
     );
   }
 
@@ -189,6 +316,10 @@ class ExtSource {
     'dateFormat': dateFormat,
     'dateFormatLocale': dateFormatLocale,
     'sourceCodeLanguage': sourceCodeLanguage,
+    if (pkgName.isNotEmpty) 'pkgName': pkgName,
+    if (sourceId.isNotEmpty) 'sourceId': sourceId,
+    'ecosystem': ecosystem,
+    if (subSources.isNotEmpty) 'subSources': subSources,
   };
 
   @override
@@ -250,12 +381,29 @@ class ExtSubtitle {
   Map<String, dynamic> toJson() => {'file': file, 'label': label};
 }
 
+class ExtAudio {
+  final String file;
+  final String label;
+
+  const ExtAudio({required this.file, required this.label});
+
+  factory ExtAudio.fromJson(Map<String, dynamic> json) {
+    return ExtAudio(
+      file: json['file']?.toString().trim() ?? '',
+      label: json['label']?.toString().trim() ?? 'Audio',
+    );
+  }
+
+  Map<String, dynamic> toJson() => {'file': file, 'label': label};
+}
+
 class ExtVideo {
   final String url;
   final String originalUrl;
   final String quality;
   final Map<String, String> headers;
   final List<ExtSubtitle> subtitles;
+  final List<ExtAudio> audios;
 
   ExtVideo({
     required this.url,
@@ -263,6 +411,7 @@ class ExtVideo {
     required this.quality,
     required this.headers,
     required this.subtitles,
+    this.audios = const [],
   });
 
   factory ExtVideo.fromJson(Map<String, dynamic> json) {
@@ -274,7 +423,15 @@ class ExtVideo {
 
     final rawSubs = json['subtitles'] as List? ?? [];
     final parsedSubs = rawSubs
+        .whereType<Map>()
         .map((e) => ExtSubtitle.fromJson(Map<String, dynamic>.from(e)))
+        .toList();
+
+    final rawAudios = json['audios'] as List? ?? [];
+    final parsedAudios = rawAudios
+        .whereType<Map>()
+        .map((e) => ExtAudio.fromJson(Map<String, dynamic>.from(e)))
+        .where((a) => a.file.isNotEmpty)
         .toList();
 
     return ExtVideo(
@@ -283,6 +440,7 @@ class ExtVideo {
       quality: json['quality'] ?? 'Auto',
       headers: parsedHeaders,
       subtitles: parsedSubs,
+      audios: parsedAudios,
     );
   }
 
@@ -292,5 +450,6 @@ class ExtVideo {
     'quality': quality,
     'headers': headers,
     'subtitles': subtitles.map((e) => e.toJson()).toList(),
+    if (audios.isNotEmpty) 'audios': audios.map((e) => e.toJson()).toList(),
   };
 }
