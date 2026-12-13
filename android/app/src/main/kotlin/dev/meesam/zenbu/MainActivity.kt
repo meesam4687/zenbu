@@ -16,15 +16,25 @@ import android.os.Build
 import android.os.Bundle
 import android.util.Rational
 import android.view.WindowManager
+import dev.meesam.zenbu.extensions.ExtensionHostRuntime
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.util.ArrayList
 
 class MainActivity : FlutterActivity() {
     private val CHANNEL = "zenbu/pip"
+    private val EXT_CHANNEL = "zenbu/extensions"
+    private val extScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var isVideoPlaying = false
     private var channel: MethodChannel? = null
+    private var extChannel: MethodChannel? = null
 
     private val ACTION_PLAY_PAUSE = "dev.meesam.zenbu.ACTION_PLAY_PAUSE"
     private val ACTION_REWIND = "dev.meesam.zenbu.ACTION_REWIND"
@@ -49,6 +59,7 @@ class MainActivity : FlutterActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        ExtensionHostRuntime.ensureInitialized(application)
         val filter = IntentFilter().apply {
             addAction(ACTION_PLAY_PAUSE)
             addAction(ACTION_REWIND)
@@ -63,6 +74,7 @@ class MainActivity : FlutterActivity() {
 
     override fun onDestroy() {
         super.onDestroy()
+        extScope.cancel()
         try {
             unregisterReceiver(pipReceiver)
         } catch (_: Exception) {}
@@ -116,6 +128,83 @@ class MainActivity : FlutterActivity() {
                 else -> {
                     result.notImplemented()
                 }
+            }
+        }
+
+        extChannel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, EXT_CHANNEL)
+        extChannel?.setMethodCallHandler { call, result ->
+            ExtensionHostRuntime.ensureInitialized(application)
+            val pkgName = call.argument<String>("pkgName").orEmpty()
+            val ecosystem = call.argument<String>("ecosystem").orEmpty()
+            val sourceId = call.argument<String>("sourceId")?.toLongOrNull()
+            val prefs = call.argument<Map<String, Any?>>("prefs")
+
+            fun launchIo(block: suspend () -> Any?) {
+                extScope.launch {
+                    try {
+                        val value = block()
+                        withContext(Dispatchers.Main) {
+                            result.success(value)
+                        }
+                    } catch (e: Throwable) {
+                        withContext(Dispatchers.Main) {
+                            result.error(
+                                "EXTENSION_ERROR",
+                                e.message ?: e::class.java.simpleName,
+                                e.stackTraceToString(),
+                            )
+                        }
+                    }
+                }
+            }
+
+            when (call.method) {
+                "installApk" -> {
+                    val filePath = call.argument<String>("filePath").orEmpty()
+                    launchIo { ExtensionHostRuntime.installApk(this, pkgName.ifBlank { null }, filePath) }
+                }
+                "uninstallApk" -> {
+                    launchIo {
+                        ExtensionHostRuntime.uninstallApk(this, pkgName)
+                        true
+                    }
+                }
+                "getMeta" -> {
+                    launchIo { ExtensionHostRuntime.getMeta(this, pkgName, sourceId) }
+                }
+                "getPopular" -> {
+                    val page = call.argument<Int>("page") ?: 1
+                    launchIo { ExtensionHostRuntime.getPopular(this, pkgName, ecosystem, sourceId, page, prefs) }
+                }
+                "getLatestUpdates" -> {
+                    val page = call.argument<Int>("page") ?: 1
+                    launchIo { ExtensionHostRuntime.getLatestUpdates(this, pkgName, ecosystem, sourceId, page, prefs) }
+                }
+                "search" -> {
+                    val query = call.argument<String>("query").orEmpty()
+                    val page = call.argument<Int>("page") ?: 1
+                    val filters = call.argument<List<Map<String, Any?>>>("filters")
+                    launchIo { ExtensionHostRuntime.search(this, pkgName, ecosystem, sourceId, query, page, filters, prefs) }
+                }
+                "getDetail" -> {
+                    val url = call.argument<String>("url").orEmpty()
+                    launchIo { ExtensionHostRuntime.getDetail(this, pkgName, ecosystem, sourceId, url, prefs) }
+                }
+                "getPageList" -> {
+                    val url = call.argument<String>("url").orEmpty()
+                    launchIo { ExtensionHostRuntime.getPageList(this, pkgName, sourceId, url, prefs) }
+                }
+                "getVideoList" -> {
+                    val url = call.argument<String>("url").orEmpty()
+                    launchIo { ExtensionHostRuntime.getVideoList(this, pkgName, sourceId, url, prefs) }
+                }
+                "getFilterList" -> {
+                    launchIo { ExtensionHostRuntime.getFilterList(this, pkgName, ecosystem, sourceId) }
+                }
+                "getSourcePreferences" -> {
+                    launchIo { ExtensionHostRuntime.getSourcePreferences(this, pkgName, ecosystem, sourceId, prefs) }
+                }
+                else -> result.notImplemented()
             }
         }
     }

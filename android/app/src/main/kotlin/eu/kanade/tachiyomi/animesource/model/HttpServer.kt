@@ -1,0 +1,32 @@
+package eu.kanade.tachiyomi.animesource.model
+
+import android.util.Log
+import fi.iki.elonen.NanoHTTPD
+
+open class HttpServer : NanoHTTPD(0) {
+    val url: String
+        get() = "http://localhost:$listeningPort"
+
+    fun isRunning(): Boolean = isRunning
+
+    @Volatile
+    private var isRunning = false
+
+    override fun start() {
+        try {
+            super.start()
+            isRunning = true
+        } catch (e: Exception) {
+            Log.d("HttpServer", "Failed to start http server", e)
+        }
+    }
+
+    override fun stop() {
+        super.stop()
+        isRunning = false
+    }
+
+    companion object {
+        const val PLACEHOLDER_URL = "http://localhost:1"
+    }
+}
