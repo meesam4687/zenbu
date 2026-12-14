@@ -4,6 +4,7 @@ Future<Map<String, dynamic>> getCharacterData(int id) async {
   const String query = '''
     query(\$id: Int) {
       Character(id: \$id) {
+        isFavourite
         name { 
           full
           native

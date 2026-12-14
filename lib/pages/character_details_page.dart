@@ -3,6 +3,7 @@ import 'package:zenbu/components/character_details_page/character_description.da
 import 'package:zenbu/components/character_details_page/character_header.dart';
 import 'package:zenbu/components/character_details_page/character_relations.dart';
 import 'package:zenbu/components/character_details_page/character_vas.dart';
+import 'package:zenbu/components/global/favourite_button.dart';
 import 'package:zenbu/components/global/keep_alive_section.dart';
 import 'package:zenbu/pages/error_page.dart';
 import 'package:material_ui/material_ui.dart';
@@ -89,7 +90,17 @@ class _CharacterDetailsPageState extends State<CharacterDetailsPage> {
         ];
 
         return Scaffold(
-          appBar: AppBar(),
+          appBar: AppBar(
+            actions: [
+              Padding(
+                padding: const EdgeInsets.only(right: 12),
+                child: FavouriteButton(
+                  isFavourite: (character["isFavourite"] as bool?) ?? false,
+                  onToggle: () => toggleFavourite(characterId: widget.id),
+                ),
+              ),
+            ],
+          ),
           body: SafeArea(
             child: ListView.builder(
               itemCount: sections.length,

@@ -5,6 +5,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 import 'package:zenbu/services/anilist/anilist.dart';
 import 'package:zenbu/components/global/custom_image.dart';
+import 'package:zenbu/components/global/favourite_button.dart';
 import 'package:provider/provider.dart';
 import 'package:zenbu/state_provider.dart';
 
@@ -46,9 +47,7 @@ class _TitlePaneState extends State<TitlePane> {
   late String mediaState;
   late String progress;
   late Map? mediaListEntry;
-  late bool isFavourite;
   bool _isIncrementing = false;
-  bool _isTogglingFavourite = false;
 
   @override
   void initState() {
@@ -56,7 +55,6 @@ class _TitlePaneState extends State<TitlePane> {
     mediaState = widget.mediaState;
     progress = widget.progress;
     mediaListEntry = widget.mediaListEntry;
-    isFavourite = widget.isFavourite;
   }
 
   Future<void> _incrementProgress() async {
@@ -127,51 +125,6 @@ class _TitlePaneState extends State<TitlePane> {
       if (mounted && _isIncrementing) {
         setState(() {
           _isIncrementing = false;
-        });
-      }
-    }
-  }
-
-  Future<void> _toggleFavourite() async {
-    if (_isTogglingFavourite) return;
-    setState(() {
-      _isTogglingFavourite = true;
-    });
-
-    try {
-      final response = await toggleFavourite(
-        animeId: widget.isAnime ? widget.id : null,
-        mangaId: !widget.isAnime ? widget.id : null,
-      );
-
-      if (response["errors"] != null) {
-        if (mounted) {
-          final errMsg =
-              response["errors"][0]?["message"] ??
-              context.l10n.unknownGraphQLError;
-          ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(
-              content: Text(context.l10n.failedToToggleFavorite(errMsg)),
-            ),
-          );
-        }
-      }
-
-      if (response["errors"] == null) {
-        setState(() {
-          isFavourite = !isFavourite;
-        });
-      }
-    } catch (e) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text(context.l10n.errorPrefix(e.toString()))),
-        );
-      }
-    } finally {
-      if (mounted) {
-        setState(() {
-          _isTogglingFavourite = false;
         });
       }
     }
@@ -399,47 +352,11 @@ class _TitlePaneState extends State<TitlePane> {
                   const SizedBox(height: 24),
                   Row(
                     children: [
-                      ClipOval(
-                        child: Material(
-                          color: _isTogglingFavourite
-                              ? Colors.grey.shade600
-                              : (isFavourite
-                                    ? Colors.red.shade600
-                                    : Theme.of(
-                                        context,
-                                      ).colorScheme.primaryContainer),
-                          child: InkWell(
-                            onTap: _isTogglingFavourite
-                                ? null
-                                : _toggleFavourite,
-                            child: SizedBox(
-                              width: 40,
-                              height: 40,
-                              child: Center(
-                                child: _isTogglingFavourite
-                                    ? const SizedBox(
-                                        width: 20,
-                                        height: 20,
-                                        child: CircularProgressIndicator(
-                                          strokeWidth: 2,
-                                          valueColor:
-                                              AlwaysStoppedAnimation<Color>(
-                                                Colors.white,
-                                              ),
-                                        ),
-                                      )
-                                    : Icon(
-                                        isFavourite
-                                            ? Icons.favorite
-                                            : Icons.favorite_border,
-                                        color: Theme.of(
-                                          context,
-                                        ).colorScheme.onPrimaryContainer,
-                                        size: 20,
-                                      ),
-                              ),
-                            ),
-                          ),
+                      FavouriteButton(
+                        isFavourite: widget.isFavourite,
+                        onToggle: () => toggleFavourite(
+                          animeId: widget.isAnime ? widget.id : null,
+                          mangaId: !widget.isAnime ? widget.id : null,
                         ),
                       ),
                       const SizedBox(width: 12),
@@ -677,47 +594,11 @@ class _TitlePaneState extends State<TitlePane> {
                       ),
                       child: Row(
                         children: [
-                          ClipOval(
-                            child: Material(
-                              color: _isTogglingFavourite
-                                  ? Colors.grey.shade600
-                                  : (isFavourite
-                                        ? Colors.red.shade600
-                                        : Theme.of(
-                                            context,
-                                          ).colorScheme.primaryContainer),
-                              child: InkWell(
-                                onTap: _isTogglingFavourite
-                                    ? null
-                                    : _toggleFavourite,
-                                child: SizedBox(
-                                  width: 40,
-                                  height: 40,
-                                  child: Center(
-                                    child: _isTogglingFavourite
-                                        ? const SizedBox(
-                                            width: 20,
-                                            height: 20,
-                                            child: CircularProgressIndicator(
-                                              strokeWidth: 2,
-                                              valueColor:
-                                                  AlwaysStoppedAnimation<Color>(
-                                                    Colors.white,
-                                                  ),
-                                            ),
-                                          )
-                                        : Icon(
-                                            isFavourite
-                                                ? Icons.favorite
-                                                : Icons.favorite_border,
-                                            color: Theme.of(
-                                              context,
-                                            ).colorScheme.onPrimaryContainer,
-                                            size: 20,
-                                          ),
-                                  ),
-                                ),
-                              ),
+                          FavouriteButton(
+                            isFavourite: widget.isFavourite,
+                            onToggle: () => toggleFavourite(
+                              animeId: widget.isAnime ? widget.id : null,
+                              mangaId: !widget.isAnime ? widget.id : null,
                             ),
                           ),
                           const SizedBox(width: 8),

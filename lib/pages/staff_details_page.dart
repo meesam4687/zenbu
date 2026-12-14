@@ -3,6 +3,7 @@ import 'package:zenbu/components/character_details_page/character_description.da
 import 'package:zenbu/components/character_details_page/character_header.dart';
 import 'package:zenbu/components/character_details_page/character_relations.dart';
 import 'package:zenbu/components/staff_details_page/characters_voiced.dart';
+import 'package:zenbu/components/global/favourite_button.dart';
 import 'package:zenbu/components/global/keep_alive_section.dart';
 import 'package:zenbu/pages/error_page.dart';
 import 'package:material_ui/material_ui.dart';
@@ -89,7 +90,17 @@ class _StaffDetailsPageState extends State<StaffDetailsPage> {
         ];
 
         return Scaffold(
-          appBar: AppBar(),
+          appBar: AppBar(
+            actions: [
+              Padding(
+                padding: const EdgeInsets.only(right: 12),
+                child: FavouriteButton(
+                  isFavourite: (staff["isFavourite"] as bool?) ?? false,
+                  onToggle: () => toggleFavourite(staffId: widget.id),
+                ),
+              ),
+            ],
+          ),
           body: SafeArea(
             child: ListView.builder(
               itemCount: sections.length,

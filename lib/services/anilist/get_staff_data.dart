@@ -4,6 +4,7 @@ Future<Map<String, dynamic>> getStaffData(int id) async {
   const String query = '''
     query(\$id: Int) {
       Staff(id: \$id) { 
+        isFavourite
         name { 
           full 
           native 
