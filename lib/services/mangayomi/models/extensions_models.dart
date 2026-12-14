@@ -152,6 +152,8 @@ class ExtSource {
           return "ru";
         case "Español":
           return "es";
+        case "বাংলা":
+          return "bn";
         case "ไทย":
           return "th";
         case "Türkçe":
@@ -227,8 +229,10 @@ class ExtSource {
     }
 
     final bool isLnreaderPlugin =
-        (json['id'] is String && int.tryParse(json['id'].toString()) == null) &&
-        (json['site'] != null || json['url'] != null);
+        (json['site'] != null && json['url'] != null) ||
+        ((json['id'] is String &&
+                int.tryParse(json['id'].toString()) == null) &&
+            (json['site'] != null || json['url'] != null));
 
     final int sourceLang = isLnreaderPlugin
         ? 3
@@ -260,16 +264,28 @@ class ExtSource {
       parsedItemType = 0;
     }
 
-    final int id = json['id'] is int
-        ? json['id'] as int
-        : (int.tryParse(json['id']?.toString() ?? '') ??
-              'lnreader-plugin-"${json['name']}"."${json['lang']}"'.hashCode);
+    final String rawLnreaderId = isLnreaderPlugin
+        ? (json['id']?.toString().trim() ?? '')
+        : '';
+
+    final int id = isLnreaderPlugin
+        ? ExtSource.stablePackageId(
+            'lnreader:${rawLnreaderId.isNotEmpty ? rawLnreaderId : '${json['name']}:${json['lang']}'}',
+          )
+        : (json['id'] is int
+              ? json['id'] as int
+              : (int.tryParse(json['id']?.toString() ?? '') ??
+                    ExtSource.stablePackageId(
+                      '${json['name']}:${json['lang']}',
+                    )));
 
     final String lang = isLnreaderPlugin
         ? convertLnreaderLang(json['lang'])
         : (json['lang']?.toString() ?? '');
 
-    final String? savedEcosystem = json['ecosystem']?.toString();
+    final String? savedEcosystem = isLnreaderPlugin
+        ? 'lnreader'
+        : json['ecosystem']?.toString();
     final List<Map<String, dynamic>> parsedSubSources =
         (json['subSources'] as List?)
             ?.whereType<Map>()
@@ -294,7 +310,9 @@ class ExtSource {
       dateFormatLocale: json['dateFormatLocale'] ?? '',
       sourceCodeLanguage: sourceLang,
       pkgName: json['pkgName']?.toString() ?? '',
-      sourceId: json['sourceId']?.toString() ?? '',
+      sourceId: rawLnreaderId.isNotEmpty
+          ? rawLnreaderId
+          : (json['sourceId']?.toString() ?? ''),
       ecosystem: savedEcosystem,
       subSources: parsedSubSources,
     );

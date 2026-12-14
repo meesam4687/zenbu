@@ -315,13 +315,18 @@ class RepoService {
         }
       }
     } else {
-      final res = await http.get(Uri.parse(source.sourceCodeUrl));
+      final res = await http.get(
+        Uri.parse(source.sourceCodeUrl),
+        headers: source.ecosystem == 'lnreader'
+            ? const {'pragma': 'no-cache', 'cache-control': 'no-cache'}
+            : null,
+      );
       if (res.statusCode != 200) {
         throw Exception(
           'Failed to download extension source code (HTTP ${res.statusCode})',
         );
       }
-      final sourceCode = res.body;
+      final sourceCode = utf8.decode(res.bodyBytes, allowMalformed: true);
       installedSource.sourceCode = sourceCode;
       await prefs.setString('$_sourceCodePrefix${source.id}', sourceCode);
     }
@@ -455,7 +460,26 @@ class RepoService {
     if (mSource.sourceCodeLanguage == SourceCodeLanguage.dart) {
       return DartExtensionService(mSource);
     } else if (mSource.sourceCodeLanguage == SourceCodeLanguage.lnreader) {
-      return LNReaderExtensionService(mSource, userPrefs: userPrefs);
+      final lnPluginId = source.sourceId.isNotEmpty
+          ? source.sourceId
+          : source.id.toString();
+      final lnStoragePrefix = 'ln_storage_${lnPluginId}_DB_';
+      final Map<String, String> initialStorage = {};
+      for (final key in keys) {
+        if (key.startsWith(lnStoragePrefix)) {
+          final storageKey = key.substring(lnStoragePrefix.length);
+          final rawVal = prefs.getString(key);
+          if (rawVal != null) {
+            initialStorage[storageKey] = rawVal;
+          }
+        }
+      }
+      return LNReaderExtensionService(
+        mSource,
+        userPrefs: userPrefs,
+        initialStorage: initialStorage,
+        pluginId: lnPluginId,
+      );
     } else {
       return JsExtensionService(mSource, userPrefs: userPrefs);
     }
