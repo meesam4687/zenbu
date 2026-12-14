@@ -5,7 +5,10 @@
 <h1 align="center">Zenbu</h1>
 
 <p align="center">
-  A modern <b>AniList</b> client with built-in support for
+  A modern <b>AniList</b> client with support for
+  <a href="https://aniyomi.org/">Aniyomi</a>,
+  <a href="https://mihon.app/">Mihon</a>, 
+  <a href="https://www.lnreader.app/">LNReader</a> and 
   <a href="https://github.com/kodjodevf/mangayomi">Mangayomi</a> extensions.
 </p>
 
