@@ -122,7 +122,7 @@ class _VideoPlayerSettingsModalState extends State<VideoPlayerSettingsModal> {
         widget.selectedSubtitle?.label ?? context.l10n.off;
     final String speedText = '${widget.currentSpeed}x';
 
-    const double maxHeight = 360.0;
+    const double maxHeight = 320.0;
 
     return ClipRect(
       child: ConstrainedBox(
