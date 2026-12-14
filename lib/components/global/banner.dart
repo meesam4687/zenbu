@@ -1,7 +1,7 @@
 import 'dart:ui' as ui;
 import 'package:zenbu/pages/media_details_page.dart';
 import 'package:zenbu/pages/character_details_page.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:zenbu/components/global/custom_open_container.dart';
 import 'package:zenbu/components/global/custom_image.dart';
 import 'package:zenbu/l10n/l10n_extension.dart';

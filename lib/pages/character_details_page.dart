@@ -5,7 +5,7 @@ import 'package:zenbu/components/character_details_page/character_relations.dart
 import 'package:zenbu/components/character_details_page/character_vas.dart';
 import 'package:zenbu/components/global/keep_alive_section.dart';
 import 'package:zenbu/pages/error_page.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 
 class CharacterDetailsPage extends StatefulWidget {
   const CharacterDetailsPage({super.key, required this.id});

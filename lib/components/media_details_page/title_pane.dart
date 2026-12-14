@@ -1,7 +1,7 @@
 import 'dart:ui';
 import 'package:zenbu/l10n/l10n_extension.dart';
 import 'package:zenbu/components/media_details_page/list_editor_bottom_sheet.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 import 'package:zenbu/services/anilist/anilist.dart';
 import 'package:zenbu/components/global/custom_image.dart';

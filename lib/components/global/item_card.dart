@@ -5,7 +5,7 @@ import 'package:zenbu/pages/studio_details_page.dart';
 import 'package:zenbu/pages/user_profile_page.dart';
 
 import 'package:zenbu/components/media_details_page/list_editor_bottom_sheet.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:zenbu/components/global/custom_open_container.dart';
 import 'package:flutter/services.dart';
 import 'package:zenbu/components/global/custom_image.dart';

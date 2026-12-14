@@ -2,7 +2,7 @@ import 'package:zenbu/components/home_page/user_info_modal_sheet.dart';
 import 'package:zenbu/pages/error_page.dart';
 import 'package:zenbu/pages/appearance_settings_page.dart';
 import 'package:zenbu/pages/downloads_page.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:provider/provider.dart';
 import 'package:flutter_svg/flutter_svg.dart';
 import 'package:zenbu/components/global/custom_image.dart';

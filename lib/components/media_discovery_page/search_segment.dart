@@ -2,7 +2,7 @@ import 'dart:math' as math;
 import 'package:provider/provider.dart';
 import 'package:zenbu/components/media_discovery_page/filter_sheet.dart';
 import 'package:zenbu/pages/media_search_page.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:zenbu/state_provider.dart';
 import 'package:zenbu/l10n/l10n_extension.dart';
 

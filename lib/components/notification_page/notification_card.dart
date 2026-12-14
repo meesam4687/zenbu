@@ -1,5 +1,5 @@
 import 'package:zenbu/pages/media_details_page.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:animations/animations.dart';
 import 'package:zenbu/components/global/custom_image.dart';
 import 'package:provider/provider.dart';

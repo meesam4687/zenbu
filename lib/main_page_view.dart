@@ -1,6 +1,6 @@
 import 'package:zenbu/pages/media_discovery_page.dart';
 import 'package:zenbu/pages/home_page.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:animations/animations.dart';
 import 'package:zenbu/l10n/l10n_extension.dart';
 import 'package:zenbu/services/update_service.dart';

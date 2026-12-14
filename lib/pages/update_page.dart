@@ -1,5 +1,6 @@
-import 'package:flutter/material.dart';
-import 'package:flutter_markdown/flutter_markdown.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:flutter_markdown_plus/flutter_markdown_plus.dart';
+import 'package:zenbu/utils/markdown_style.dart';
 import 'package:provider/provider.dart';
 import 'package:zenbu/services/update_service.dart';
 import 'package:fluttertoast/fluttertoast.dart';
@@ -84,13 +85,16 @@ class _UpdatePageState extends State<UpdatePage> {
                     ),
                   ),
                   padding: const EdgeInsets.all(12),
-                  child: Markdown(
-                    data: widget.updateInfo.changelog,
-                    selectable: true,
-                    styleSheet: MarkdownStyleSheet(
-                      p: theme.textTheme.bodyMedium,
-                      h1: theme.textTheme.titleLarge,
-                      h2: theme.textTheme.titleMedium,
+                  child: SelectionArea(
+                    child: Markdown(
+                      data: widget.updateInfo.changelog,
+                      selectable: false,
+                      styleSheet: buildAppMarkdownStyleSheet(
+                        context,
+                        p: theme.textTheme.bodyMedium,
+                        h1: theme.textTheme.titleLarge,
+                        h2: theme.textTheme.titleMedium,
+                      ),
                     ),
                   ),
                 ),

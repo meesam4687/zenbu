@@ -5,11 +5,12 @@ import 'package:zenbu/services/anilist/anilist.dart';
 import 'package:zenbu/components/media_details_page/details.dart';
 import 'package:zenbu/components/media_details_page/paginated_horizontal_list.dart';
 import 'package:zenbu/pages/error_page.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:provider/provider.dart';
 import 'package:zenbu/state_provider.dart';
 import 'package:zenbu/components/global/item_card.dart';
-import 'package:flutter_markdown/flutter_markdown.dart';
+import 'package:flutter_markdown_plus/flutter_markdown_plus.dart';
+import 'package:zenbu/utils/markdown_style.dart';
 import 'package:url_launcher/url_launcher.dart';
 import 'package:html/parser.dart' show parseFragment;
 import 'package:flutter_svg/flutter_svg.dart';
@@ -653,27 +654,30 @@ class _DetailsPaneState extends State<DetailsPane>
           ),
           fullDescMarkdown.isEmpty
               ? Text(context.l10n.na)
-              : MarkdownBody(
-                  data: fullDescMarkdown,
-                  selectable: true,
-                  styleSheet: MarkdownStyleSheet.fromTheme(Theme.of(context))
-                      .copyWith(
-                        p: TextStyle(
-                          fontSize:
-                              Theme.of(
-                                context,
-                              ).textTheme.bodyMedium?.fontSize ??
-                              14,
-                        ),
+              : SelectionArea(
+                  child: MarkdownBody(
+                    data: fullDescMarkdown,
+                    selectable: false,
+                    styleSheet: buildAppMarkdownStyleSheet(
+                      context,
+                      p: TextStyle(
+                        fontSize:
+                            Theme.of(context).textTheme.bodyMedium?.fontSize ??
+                            14,
                       ),
-                  onTapLink: (text, href, title) async {
-                    if (href != null) {
-                      final uri = Uri.parse(href);
-                      try {
-                        await launchUrl(uri, mode: LaunchMode.platformDefault);
-                      } catch (_) {}
-                    }
-                  },
+                    ),
+                    onTapLink: (text, href, title) async {
+                      if (href != null) {
+                        final uri = Uri.parse(href);
+                        try {
+                          await launchUrl(
+                            uri,
+                            mode: LaunchMode.platformDefault,
+                          );
+                        } catch (_) {}
+                      }
+                    },
+                  ),
                 ),
         ],
       ),

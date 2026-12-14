@@ -1,4 +1,4 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:media_kit/media_kit.dart';
 import 'package:zenbu/components/video_player_page/custom_subtitle_view.dart';
 import 'package:zenbu/components/video_player_page/subtitle_customization_sheet.dart';

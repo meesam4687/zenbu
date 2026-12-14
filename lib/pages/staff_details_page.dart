@@ -5,7 +5,7 @@ import 'package:zenbu/components/character_details_page/character_relations.dart
 import 'package:zenbu/components/staff_details_page/characters_voiced.dart';
 import 'package:zenbu/components/global/keep_alive_section.dart';
 import 'package:zenbu/pages/error_page.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 
 class StaffDetailsPage extends StatefulWidget {
   const StaffDetailsPage({super.key, required this.id});

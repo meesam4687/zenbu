@@ -1,6 +1,6 @@
 import 'dart:async';
 import 'package:app_links/app_links.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:zenbu/authentication_token_controller.dart';
 import 'package:zenbu/main.dart' as main_app;
 import 'package:zenbu/main_page_view.dart';

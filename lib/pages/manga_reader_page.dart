@@ -1,6 +1,6 @@
 import 'dart:io';
 import 'package:archive/archive.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:zenbu/services/mangayomi/models/extensions_models.dart';

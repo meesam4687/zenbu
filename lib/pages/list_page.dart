@@ -1,4 +1,4 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:zenbu/components/list_page/list_page_view.dart';
 import 'package:zenbu/l10n/l10n_extension.dart';
 import 'package:zenbu/services/anilist/anilist.dart';

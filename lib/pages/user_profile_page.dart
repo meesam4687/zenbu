@@ -1,4 +1,4 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:zenbu/services/anilist/get_user_profile.dart';
 import 'package:zenbu/components/global/custom_image.dart';
 import 'package:zenbu/components/user_profile_page/profile_stats_tab.dart';

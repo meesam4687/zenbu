@@ -1,4 +1,4 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 
 class Details extends StatelessWidget {
   const Details({super.key, required this.items});

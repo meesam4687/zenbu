@@ -1,6 +1,7 @@
 import 'dart:async';
-import 'package:flutter/material.dart';
-import 'package:flutter_markdown/flutter_markdown.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:flutter_markdown_plus/flutter_markdown_plus.dart';
+import 'package:zenbu/utils/markdown_style.dart';
 import 'package:html/dom.dart' as dom;
 import 'package:html/parser.dart' show parseFragment;
 import 'package:media_kit/media_kit.dart';
@@ -417,24 +418,24 @@ class ReviewPage extends StatelessWidget {
                           child: LoopVideoPlayer(url: segment.content),
                         );
                       } else {
-                        return MarkdownBody(
-                          data: preprocessSpoilers(
-                            _convertHtmlToMarkdown(segment.content),
+                        return SelectionArea(
+                          child: MarkdownBody(
+                            data: preprocessSpoilers(
+                              _convertHtmlToMarkdown(segment.content),
+                            ),
+                            selectable: false,
+                            onTapLink: (text, href, title) {
+                              if (href != null) {
+                                _handleLinkTap(context, href);
+                              }
+                            },
+                            styleSheet: buildAppMarkdownStyleSheet(
+                              context,
+                              p: const TextStyle(fontSize: 16, height: 1.5),
+                            ),
+                            inlineSyntaxes: [SpoilerSyntax()],
+                            builders: {'spoiler': SpoilerBuilder()},
                           ),
-                          selectable: true,
-                          onTapLink: (text, href, title) {
-                            if (href != null) {
-                              _handleLinkTap(context, href);
-                            }
-                          },
-                          styleSheet:
-                              MarkdownStyleSheet.fromTheme(
-                                Theme.of(context),
-                              ).copyWith(
-                                p: const TextStyle(fontSize: 16, height: 1.5),
-                              ),
-                          inlineSyntaxes: [SpoilerSyntax()],
-                          builders: {'spoiler': SpoilerBuilder()},
                         );
                       }
                     }),

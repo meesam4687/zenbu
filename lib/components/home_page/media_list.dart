@@ -1,6 +1,6 @@
 import 'package:zenbu/l10n/l10n_extension.dart';
 import 'package:zenbu/pages/list_page.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:zenbu/components/global/item_card.dart';
 import 'package:zenbu/main_page_view.dart';
 import 'package:provider/provider.dart';

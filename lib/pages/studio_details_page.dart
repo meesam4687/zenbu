@@ -1,4 +1,4 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:zenbu/components/global/constant_sliver_grid_delegate.dart';
 import 'package:zenbu/components/global/item_card.dart';
 import 'package:zenbu/pages/error_page.dart';

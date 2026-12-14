@@ -1,7 +1,8 @@
-import 'package:flutter/material.dart';
-import 'package:flutter_markdown/flutter_markdown.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:flutter_markdown_plus/flutter_markdown_plus.dart';
 import 'package:markdown/markdown.dart' as md;
 import 'package:url_launcher/url_launcher.dart';
+import 'package:zenbu/utils/markdown_style.dart';
 
 class SpoilerSyntax extends md.InlineSyntax {
   SpoilerSyntax() : super(r'~\!([\s\S]*?)\!~');
@@ -71,9 +72,10 @@ class _SpoilerWidgetState extends State<SpoilerWidget> {
             child: IntrinsicWidth(
               child: MarkdownBody(
                 data: widget.markdown,
-                styleSheet: MarkdownStyleSheet.fromTheme(
-                  Theme.of(context),
-                ).copyWith(p: const TextStyle(fontSize: 16)),
+                styleSheet: buildAppMarkdownStyleSheet(
+                  context,
+                  p: const TextStyle(fontSize: 16),
+                ),
                 onTapLink: (text, href, title) async {
                   if (href != null) {
                     final uri = Uri.parse(href);

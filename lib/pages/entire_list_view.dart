@@ -2,7 +2,7 @@ import 'package:zenbu/services/anilist/anilist.dart';
 import 'package:zenbu/components/global/item_card.dart';
 import 'package:zenbu/components/global/constant_sliver_grid_delegate.dart';
 import 'package:zenbu/pages/error_page.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:provider/provider.dart';
 import 'package:zenbu/state_provider.dart';
 

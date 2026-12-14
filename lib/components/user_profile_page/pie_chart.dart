@@ -1,5 +1,5 @@
 import 'dart:math';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 
 class PieChart extends StatelessWidget {
   const PieChart({super.key, required this.title, required this.data});

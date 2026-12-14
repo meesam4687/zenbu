@@ -1,7 +1,7 @@
 import 'package:zenbu/pages/authentication_page.dart';
 import 'package:zenbu/pages/notification_page.dart';
 import 'package:zenbu/state_provider.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:zenbu/authentication_token_controller.dart';
 import 'package:provider/provider.dart';
 import 'package:zenbu/components/global/custom_image.dart';

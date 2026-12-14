@@ -1,5 +1,5 @@
 import 'package:zenbu/components/global/custom_open_container.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:zenbu/pages/error_page.dart';
 import 'package:zenbu/pages/review_page.dart';
 import 'package:zenbu/services/anilist/anilist.dart';

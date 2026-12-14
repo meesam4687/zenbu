@@ -1,6 +1,7 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
-import 'package:flutter_markdown/flutter_markdown.dart';
+import 'package:flutter_markdown_plus/flutter_markdown_plus.dart';
+import 'package:zenbu/utils/markdown_style.dart';
 import 'package:html/dom.dart' as html_dom;
 import 'package:html/parser.dart' as html_parser;
 import 'package:shared_preferences/shared_preferences.dart';
@@ -654,25 +655,32 @@ class _NovelReaderPageState extends State<NovelReaderPage> {
                                             child: MarkdownBody(
                                               data: _chapterMarkdown,
                                               selectable: false,
-                                              styleSheet: MarkdownStyleSheet(
-                                                p: baseStyle,
-                                                h1: baseStyle?.copyWith(
-                                                  fontSize: _fontSize * 1.5,
-                                                  fontWeight: FontWeight.bold,
-                                                ),
-                                                h2: baseStyle?.copyWith(
-                                                  fontSize: _fontSize * 1.3,
-                                                  fontWeight: FontWeight.bold,
-                                                ),
-                                                h3: baseStyle?.copyWith(
-                                                  fontSize: _fontSize * 1.1,
-                                                  fontWeight: FontWeight.bold,
-                                                ),
-                                                blockquote: baseStyle?.copyWith(
-                                                  fontStyle: FontStyle.italic,
-                                                ),
-                                                listBullet: baseStyle,
-                                              ),
+                                              styleSheet:
+                                                  buildAppMarkdownStyleSheet(
+                                                    context,
+                                                    p: baseStyle,
+                                                    h1: baseStyle?.copyWith(
+                                                      fontSize: _fontSize * 1.5,
+                                                      fontWeight:
+                                                          FontWeight.bold,
+                                                    ),
+                                                    h2: baseStyle?.copyWith(
+                                                      fontSize: _fontSize * 1.3,
+                                                      fontWeight:
+                                                          FontWeight.bold,
+                                                    ),
+                                                    h3: baseStyle?.copyWith(
+                                                      fontSize: _fontSize * 1.1,
+                                                      fontWeight:
+                                                          FontWeight.bold,
+                                                    ),
+                                                    blockquote: baseStyle
+                                                        ?.copyWith(
+                                                          fontStyle:
+                                                              FontStyle.italic,
+                                                        ),
+                                                    listBullet: baseStyle,
+                                                  ),
                                             ),
                                           ),
                                           const SizedBox(height: 40),

@@ -1,6 +1,6 @@
 import 'dart:math';
 import 'dart:ui' as ui;
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:zenbu/components/global/custom_image.dart';
 import 'package:zenbu/components/global/shimmer_placeholder.dart';
 import 'package:zenbu/pages/list_page.dart';
