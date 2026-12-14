@@ -28,6 +28,95 @@ class UpdateService {
     _activeClient = null;
   }
 
+  static const Set<String> _splitReleaseAbis = {
+    'arm64-v8a',
+    'armeabi-v7a',
+    'x86_64',
+  };
+
+  static Future<List<String>> _getSupportedAbis() async {
+    if (Platform.isAndroid) {
+      try {
+        final abis = await _pipChannel.invokeListMethod<String>(
+          'getSupportedAbis',
+        );
+        if (abis != null && abis.isNotEmpty) {
+          return abis
+              .map((abi) => abi.trim().toLowerCase())
+              .where((abi) => abi.isNotEmpty)
+              .toList();
+        }
+      } catch (_) {}
+    }
+
+    final version = Platform.version.toLowerCase();
+    if (version.contains('arm64') || version.contains('aarch64')) {
+      return const ['arm64-v8a'];
+    }
+    if (version.contains('arm')) {
+      return const ['armeabi-v7a'];
+    }
+    if (version.contains('x64') || version.contains('x86_64')) {
+      return const ['x86_64'];
+    }
+    return const [];
+  }
+
+  static String? _selectApkAssetUrl(
+    List<dynamic> assets,
+    List<String> supportedAbis,
+  ) {
+    final Map<String, String> apkAssets = {};
+    for (final asset in assets) {
+      if (asset is! Map) continue;
+      final name = (asset['name'] as String?)?.trim().toLowerCase();
+      final url = (asset['browser_download_url'] as String?)?.trim();
+      if (name != null &&
+          name.endsWith('.apk') &&
+          url != null &&
+          url.isNotEmpty) {
+        apkAssets[name] = url;
+      }
+    }
+    if (apkAssets.isEmpty) return null;
+
+    if (supportedAbis.isNotEmpty) {
+      final primaryUrl = apkAssets['app-${supportedAbis.first}-release.apk'];
+      if (primaryUrl != null) return primaryUrl;
+    }
+
+    final universalUrl = apkAssets['app-release.apk'];
+    if (universalUrl != null) return universalUrl;
+
+    for (final abi in supportedAbis.skip(1)) {
+      final secondaryUrl = apkAssets['app-$abi-release.apk'];
+      if (secondaryUrl != null) return secondaryUrl;
+    }
+
+    return apkAssets.values.first;
+  }
+
+  static Future<String> _resolveFallbackApkUrl(
+    String tagName,
+    List<String> supportedAbis,
+  ) async {
+    final baseUrl =
+        'https://github.com/meesam4687/zenbu/releases/download/$tagName';
+    if (supportedAbis.isNotEmpty &&
+        _splitReleaseAbis.contains(supportedAbis.first)) {
+      final archUrl = '$baseUrl/app-${supportedAbis.first}-release.apk';
+      try {
+        final headResponse = await http
+            .head(Uri.parse(archUrl))
+            .timeout(const Duration(seconds: 5));
+        if (headResponse.statusCode == 200) {
+          return archUrl;
+        }
+      } catch (_) {}
+    }
+    return '$baseUrl/app-release.apk';
+  }
+
   static Future<UpdateInfo?> checkUpdate({bool force = false}) async {
     try {
       final response = await http.get(
@@ -63,14 +152,18 @@ class UpdateService {
         return null;
       }
 
+      final supportedAbis = await _getSupportedAbis();
+
       final releaseResponse = await http.get(
         Uri.parse(
           'https://api.github.com/repos/meesam4687/zenbu/releases/latest',
         ),
       );
       if (releaseResponse.statusCode != 200) {
-        final fallbackDownloadUrl =
-            'https://github.com/meesam4687/zenbu/releases/download/v$remoteVersionStr/app-release.apk';
+        final fallbackDownloadUrl = await _resolveFallbackApkUrl(
+          'v$remoteVersionStr',
+          supportedAbis,
+        );
         return UpdateInfo(
           remoteVersion: remoteVersionStr,
           changelog: 'No release notes available.',
@@ -85,22 +178,13 @@ class UpdateService {
       final tagName =
           releaseJson['tag_name'] as String? ?? 'v$remoteVersionStr';
 
-      String downloadUrl = '';
+      String? downloadUrl;
       final assets = releaseJson['assets'] as List<dynamic>?;
       if (assets != null) {
-        for (final asset in assets) {
-          final name = asset['name'] as String?;
-          if (name != null && name.endsWith('.apk')) {
-            downloadUrl = asset['browser_download_url'] as String? ?? '';
-            break;
-          }
-        }
+        downloadUrl = _selectApkAssetUrl(assets, supportedAbis);
       }
 
-      if (downloadUrl.isEmpty) {
-        downloadUrl =
-            'https://github.com/meesam4687/zenbu/releases/download/$tagName/app-release.apk';
-      }
+      downloadUrl ??= await _resolveFallbackApkUrl(tagName, supportedAbis);
 
       return UpdateInfo(
         remoteVersion: remoteVersionStr,

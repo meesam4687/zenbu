@@ -112,6 +112,9 @@ class MainActivity : FlutterActivity() {
                         result.error("INVALID_PATH", "Path is null", null)
                     }
                 }
+                "getSupportedAbis" -> {
+                    result.success(Build.SUPPORTED_ABIS.toList())
+                }
                 "showDownloadingNotification" -> {
                     val id = call.argument<Int>("id") ?: 1001
                     val title = call.argument<String>("title") ?: "Downloading Zenbu Update"
