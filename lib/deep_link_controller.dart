@@ -51,8 +51,14 @@ class DeepLinkController {
         (uri.scheme == 'aniyomi' &&
             (uri.host == 'add-repo' || uri.host == 'extension-store')) ||
         (uri.scheme == 'anikku' && uri.host == 'add-repo');
+    final isLnReaderRepoLink =
+        uri.scheme == 'lnreader' &&
+        ((uri.host == 'repo' &&
+                (uri.path == '/add' || uri.path == '/add/')) ||
+            (uri.host.isEmpty &&
+                (uri.path == '/repo/add' || uri.path == '/repo/add/')));
 
-    if (isMihonRepoLink || isAniyomiRepoLink) {
+    if (isMihonRepoLink || isAniyomiRepoLink || isLnReaderRepoLink) {
       final repoUrl = uri.queryParameters['url']?.trim();
       if (repoUrl == null || repoUrl.isEmpty) {
         Fluttertoast.showToast(msg: 'No valid extension URL found in link.');
