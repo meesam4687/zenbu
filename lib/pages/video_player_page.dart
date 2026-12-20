@@ -2,17 +2,15 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:ui' as ui;
-import 'package:flutter/foundation.dart';
 import 'package:flutter/rendering.dart';
+import 'package:chewie/chewie.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_subtitle/flutter_subtitle.dart' hide Subtitle;
 import 'package:fluttertoast/fluttertoast.dart';
 import 'package:http/http.dart' as http;
-import 'package:media_kit/media_kit.dart';
-import 'package:media_kit_video/media_kit_video.dart';
-import 'package:path_provider/path_provider.dart';
-import 'package:zenbu/utils/player_controller_factory.dart';
+import 'package:video_player/video_player.dart';
+import 'package:zenbu/services/mangayomi/hls_proxy.dart';
 import 'package:zenbu/services/mangayomi/models/extensions_models.dart';
 import 'package:zenbu/services/mangayomi/eval/javascript/service.dart';
 import 'package:zenbu/services/mangayomi/eval/interface.dart';
@@ -108,19 +106,15 @@ class _VideoPlayerPageState extends State<VideoPlayerPage>
   List<ExtVideo> _videos = [];
   ExtVideo? _selectedVideo;
 
-  Player? _player;
-  VideoController? _videoController;
-  final List<StreamSubscription<dynamic>> _playerSubs = [];
-  bool _isPlayerInitialized = false;
-  bool _isPlaying = false;
-  bool _isBuffering = false;
-  Duration _bufferPosition = Duration.zero;
-  List<AudioTrack> _availableAudioTracks = [];
-  AudioTrack _selectedAudioTrack = AudioTrack.auto();
-  final ValueNotifier<Duration> _positionNotifier = ValueNotifier<Duration>(
-    Duration.zero,
-  );
-  File? _tempDataPlaylistFile;
+  VideoPlayerController? _videoPlayerController;
+  VideoPlayerController? _audioPlayerController;
+  ChewieController? _chewieController;
+
+  List<PlayerAudioOption> _audioOptions = [];
+  PlayerAudioOption? _selectedAudioOption;
+  bool _usesHlsMasterAudio = false;
+  DateTime? _lastAudioSyncTime;
+  int _audioSwitchToken = 0;
 
   ExtensionService? _jsEngine;
 
@@ -157,6 +151,54 @@ class _VideoPlayerPageState extends State<VideoPlayerPage>
     } catch (_) {}
   }
 
+  Future<void> _playAll() async {
+    final videoCtrl = _videoPlayerController;
+    if (videoCtrl == null || !videoCtrl.value.isInitialized) return;
+    await videoCtrl.play();
+    final audioCtrl = _audioPlayerController;
+    if (audioCtrl != null && audioCtrl.value.isInitialized) {
+      await audioCtrl.seekTo(videoCtrl.value.position);
+      await audioCtrl.play();
+    }
+  }
+
+  Future<void> _pauseAll() async {
+    final videoCtrl = _videoPlayerController;
+    if (videoCtrl != null && videoCtrl.value.isInitialized) {
+      await videoCtrl.pause();
+    }
+    final audioCtrl = _audioPlayerController;
+    if (audioCtrl != null && audioCtrl.value.isInitialized) {
+      await audioCtrl.pause();
+    }
+  }
+
+  Future<void> _seekAll(Duration target) async {
+    final videoCtrl = _videoPlayerController;
+    if (videoCtrl != null && videoCtrl.value.isInitialized) {
+      await videoCtrl.seekTo(target);
+    }
+    final audioCtrl = _audioPlayerController;
+    if (audioCtrl != null && audioCtrl.value.isInitialized) {
+      final audioDur = audioCtrl.value.duration;
+      final clamped = (audioDur > Duration.zero && target > audioDur)
+          ? audioDur
+          : target;
+      await audioCtrl.seekTo(clamped);
+    }
+  }
+
+  Future<void> _setSpeedAll(double speed) async {
+    final videoCtrl = _videoPlayerController;
+    if (videoCtrl != null && videoCtrl.value.isInitialized) {
+      await videoCtrl.setPlaybackSpeed(speed);
+    }
+    final audioCtrl = _audioPlayerController;
+    if (audioCtrl != null && audioCtrl.value.isInitialized) {
+      await audioCtrl.setPlaybackSpeed(speed);
+    }
+  }
+
   Future<void> _triggerAutoRetry() async {
     if (!_wasPlaybackEstablished) return;
 
@@ -168,14 +210,14 @@ class _VideoPlayerPageState extends State<VideoPlayerPage>
 
         await _captureCurrentFrame();
 
-        final player = _player;
-        if (player != null && _isPlayerInitialized) {
-          final pos = player.state.position;
-          final dur = player.state.duration;
+        final controller = _videoPlayerController;
+        if (controller != null && controller.value.isInitialized) {
+          final pos = controller.value.position;
+          final dur = controller.value.duration;
           if (pos > Duration.zero) _currentPosition = pos;
           if (dur > Duration.zero) _totalDuration = dur;
           try {
-            await player.pause();
+            await _pauseAll();
           } catch (_) {}
         }
 
@@ -206,9 +248,10 @@ class _VideoPlayerPageState extends State<VideoPlayerPage>
 
   void _onLongPressStart() {
     if (_isControlsLocked) return;
-    if (_player != null && _isPlayerInitialized) {
+    if (_videoPlayerController != null &&
+        _videoPlayerController!.value.isInitialized) {
       _hideControls();
-      _player!.setRate(2.0);
+      _setSpeedAll(2.0);
       HapticFeedback.mediumImpact();
       setState(() {
         _isHolding2x = true;
@@ -217,8 +260,9 @@ class _VideoPlayerPageState extends State<VideoPlayerPage>
   }
 
   void _onLongPressEnd() {
-    if (_player != null && _isPlayerInitialized) {
-      _player!.setRate(_currentPlaybackSpeed);
+    if (_videoPlayerController != null &&
+        _videoPlayerController!.value.isInitialized) {
+      _setSpeedAll(_currentPlaybackSpeed);
     }
     if (_isHolding2x) {
       setState(() {
@@ -253,13 +297,14 @@ class _VideoPlayerPageState extends State<VideoPlayerPage>
   void _playNextEpisode() {
     if (_nextEpisode == null) return;
 
-    final player = _player;
-    if (player != null && _isPlayerInitialized) {
-      final pos = player.state.position.inSeconds;
-      final dur = player.state.duration.inSeconds;
+    final controller = _videoPlayerController;
+    if (controller != null && controller.value.isInitialized) {
+      final pos = controller.value.position.inSeconds;
+      final dur = controller.value.duration.inSeconds;
       _saveEpisodeProgress(pos, dur);
       try {
-        player.pause();
+        controller.pause();
+        _audioPlayerController?.pause();
       } catch (_) {}
     }
 
@@ -280,22 +325,22 @@ class _VideoPlayerPageState extends State<VideoPlayerPage>
   }
 
   void _skipSeconds(int seconds) {
-    final player = _player;
-    if (player == null || !_isPlayerInitialized) {
+    if (_videoPlayerController == null ||
+        !_videoPlayerController!.value.isInitialized) {
       return;
     }
 
-    final currentPos = player.state.position;
-    final totalDuration = player.state.duration;
+    final currentPos = _videoPlayerController!.value.position;
+    final totalDuration = _videoPlayerController!.value.duration;
 
     Duration newPos = currentPos + Duration(seconds: seconds);
     if (newPos < Duration.zero) {
       newPos = Duration.zero;
-    } else if (totalDuration > Duration.zero && newPos > totalDuration) {
+    } else if (newPos > totalDuration) {
       newPos = totalDuration;
     }
 
-    player.seek(newPos);
+    _seekAll(newPos);
   }
 
   final ValueNotifier<SkipTime?> _activeSkipTimeNotifier =
@@ -423,12 +468,15 @@ class _VideoPlayerPageState extends State<VideoPlayerPage>
               _isInPip = isInPip;
             });
             if (!isInPip) {
-              if (_isPlaying) {
+              final isPlaying =
+                  _videoPlayerController?.value.isPlaying ?? false;
+              if (isPlaying) {
                 try {
                   WakelockPlus.enable();
                 } catch (_) {}
                 WidgetsBinding.instance.addPostFrameCallback((_) {
-                  if (mounted && _isPlaying) {
+                  if (mounted &&
+                      (_videoPlayerController?.value.isPlaying ?? false)) {
                     try {
                       WakelockPlus.enable();
                     } catch (_) {}
@@ -439,15 +487,16 @@ class _VideoPlayerPageState extends State<VideoPlayerPage>
           }
           break;
         case 'onPipPlayPausePressed':
-          if (_player != null && _isPlayerInitialized) {
-            if (_isPlaying) {
-              await _player!.pause();
+          if (_videoPlayerController != null &&
+              _videoPlayerController!.value.isInitialized) {
+            if (_videoPlayerController!.value.isPlaying) {
+              await _pauseAll();
               try {
                 await WakelockPlus.disable();
               } catch (_) {}
               _pipChannel.invokeMethod('setVideoPlaying', {'isPlaying': false});
             } else {
-              await _player!.play();
+              await _playAll();
               try {
                 await WakelockPlus.enable();
               } catch (_) {}
@@ -457,22 +506,20 @@ class _VideoPlayerPageState extends State<VideoPlayerPage>
           }
           break;
         case 'onPipRewindPressed':
-          if (_player != null && _isPlayerInitialized) {
-            final current = _player!.state.position;
+          if (_videoPlayerController != null &&
+              _videoPlayerController!.value.isInitialized) {
+            final current = _videoPlayerController!.value.position;
             final target = current - const Duration(seconds: 10);
-            await _player!.seek(
-              target < Duration.zero ? Duration.zero : target,
-            );
+            await _seekAll(target < Duration.zero ? Duration.zero : target);
           }
           break;
         case 'onPipForwardPressed':
-          if (_player != null && _isPlayerInitialized) {
-            final current = _player!.state.position;
-            final duration = _player!.state.duration;
+          if (_videoPlayerController != null &&
+              _videoPlayerController!.value.isInitialized) {
+            final current = _videoPlayerController!.value.position;
+            final duration = _videoPlayerController!.value.duration;
             final target = current + const Duration(seconds: 10);
-            await _player!.seek(
-              duration > Duration.zero && target > duration ? duration : target,
-            );
+            await _seekAll(target > duration ? duration : target);
           }
           break;
       }
@@ -482,7 +529,7 @@ class _VideoPlayerPageState extends State<VideoPlayerPage>
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed) {
-      if (!_isInPip && _isPlaying) {
+      if (!_isInPip && (_videoPlayerController?.value.isPlaying ?? false)) {
         try {
           WakelockPlus.enable();
         } catch (_) {}
@@ -498,10 +545,10 @@ class _VideoPlayerPageState extends State<VideoPlayerPage>
       WakelockPlus.disable();
     } catch (_) {}
     _activeSkipTimeNotifier.dispose();
-    _positionNotifier.dispose();
-    if (_player != null && _isPlayerInitialized) {
-      final pos = _player!.state.position.inSeconds;
-      final dur = _player!.state.duration.inSeconds;
+    if (_videoPlayerController != null &&
+        _videoPlayerController!.value.isInitialized) {
+      final pos = _videoPlayerController!.value.position.inSeconds;
+      final dur = _videoPlayerController!.value.duration.inSeconds;
       _saveEpisodeProgress(pos, dur);
     }
     _disposePlayer();
@@ -514,49 +561,67 @@ class _VideoPlayerPageState extends State<VideoPlayerPage>
   }
 
   void _disposePlayer() {
-    for (final sub in _playerSubs) {
-      try {
-        sub.cancel();
-      } catch (_) {}
-    }
-    _playerSubs.clear();
-
-    final player = _player;
-    _player = null;
-    _videoController = null;
-    _isPlayerInitialized = false;
-    _isPlaying = false;
-    _isBuffering = false;
-    _bufferPosition = Duration.zero;
-    _availableAudioTracks = [];
-    _selectedAudioTrack = AudioTrack.auto();
-    _lastIsPlaying = false;
-
+    _audioSwitchToken++;
+    final controller = _videoPlayerController;
+    final audioController = _audioPlayerController;
+    final chewie = _chewieController;
+    controller?.removeListener(_onPlayerPositionChanged);
+    controller?.removeListener(_onPlaybackStateChanged);
     try {
-      player?.pause();
+      audioController?.pause();
+    } catch (_) {}
+    try {
+      controller?.pause();
     } catch (_) {}
     try {
       WakelockPlus.disable();
     } catch (_) {}
     _pipChannel.invokeMethod('setVideoPlaying', {'isPlaying': false});
-    if (player != null) {
-      unawaited(player.dispose());
-    }
-    unawaited(_cleanupTempDataFile());
+    try {
+      chewie?.dispose();
+    } catch (_) {}
+    try {
+      audioController?.dispose();
+    } catch (_) {}
+    try {
+      controller?.dispose();
+    } catch (_) {}
+    _chewieController = null;
+    _audioPlayerController = null;
+    _videoPlayerController = null;
+    _audioOptions = [];
+    _selectedAudioOption = null;
+    _usesHlsMasterAudio = false;
+    _lastAudioSyncTime = null;
+    _lastIsPlaying = false;
   }
 
-  Future<void> _cleanupTempDataFile() async {
-    final f = _tempDataPlaylistFile;
-    _tempDataPlaylistFile = null;
-    if (f != null) {
-      try {
-        if (await f.exists()) await f.delete();
-      } catch (_) {}
+  void _onPlaybackStateChanged() {
+    final videoCtrl = _videoPlayerController;
+    if (videoCtrl == null) return;
+    if (videoCtrl.value.hasError) {
+      if (!_isAutoRetrying) {
+        _triggerAutoRetry();
+      }
+      return;
     }
-  }
 
-  void _handlePlayingStateChanged(bool isPlaying) {
-    _isPlaying = isPlaying;
+    final audioCtrl = _audioPlayerController;
+    if (audioCtrl != null && audioCtrl.value.isInitialized) {
+      final shouldAudioPlay =
+          videoCtrl.value.isPlaying && !videoCtrl.value.isBuffering;
+      if (shouldAudioPlay && !audioCtrl.value.isPlaying) {
+        unawaited(
+          audioCtrl
+              .seekTo(videoCtrl.value.position)
+              .then((_) => audioCtrl.play()),
+        );
+      } else if (!shouldAudioPlay && audioCtrl.value.isPlaying) {
+        unawaited(audioCtrl.pause());
+      }
+    }
+
+    final isPlaying = videoCtrl.value.isPlaying;
     if (isPlaying != _lastIsPlaying) {
       _lastIsPlaying = isPlaying;
       if (isPlaying) {
@@ -590,7 +655,6 @@ class _VideoPlayerPageState extends State<VideoPlayerPage>
         );
       }
     }
-    if (mounted) setState(() {});
   }
 
   Future<void> _enterPipMode() async {
@@ -666,19 +730,18 @@ class _VideoPlayerPageState extends State<VideoPlayerPage>
       try {
         final videoFile = File(_currentEpisode.url);
         final parentDir = videoFile.parent;
-        if (await parentDir.exists()) {
-          final dotIdx = videoFile.path.lastIndexOf('.');
-          final videoNameWithoutExt = dotIdx != -1
-              ? videoFile.path.substring(0, dotIdx)
-              : videoFile.path;
-          final baseLower = videoNameWithoutExt.toLowerCase();
+        final dotIdx = videoFile.path.lastIndexOf('.');
+        final videoNameWithoutExt = dotIdx != -1
+            ? videoFile.path.substring(0, dotIdx)
+            : videoFile.path;
 
-          final audiosManifest = File('$videoNameWithoutExt.audios.json');
-          if (await audiosManifest.exists()) {
-            try {
-              final decoded = jsonDecode(await audiosManifest.readAsString());
-              if (decoded is List) {
-                for (final entry in decoded.whereType<Map>()) {
+        final audiosManifest = File('$videoNameWithoutExt.audios.json');
+        if (await audiosManifest.exists()) {
+          try {
+            final decoded = jsonDecode(await audiosManifest.readAsString());
+            if (decoded is List) {
+              for (final entry in decoded) {
+                if (entry is Map) {
                   final f = entry['file']?.toString() ?? '';
                   final l = entry['label']?.toString() ?? 'Audio';
                   if (f.isNotEmpty && await File(f).exists()) {
@@ -686,9 +749,11 @@ class _VideoPlayerPageState extends State<VideoPlayerPage>
                   }
                 }
               }
-            } catch (_) {}
-          }
+            }
+          } catch (_) {}
+        }
 
+        if (await parentDir.exists()) {
           const subsExtensions = ['.srt', '.vtt', '.ass', '.ssa'];
           const audioExtensions = [
             '.m4a',
@@ -701,36 +766,37 @@ class _VideoPlayerPageState extends State<VideoPlayerPage>
             '.mp4',
             '.ts',
           ];
+          final baseLower = videoNameWithoutExt.toLowerCase();
           final parentEntities = parentDir.listSync();
           for (final entity in parentEntities) {
-            if (entity is File) {
-              final pathLower = entity.path.toLowerCase();
-              if (localAudios.isEmpty &&
-                  pathLower.startsWith('$baseLower.audio') &&
-                  audioExtensions.any((ext) => pathLower.endsWith(ext))) {
-                localAudios.add(
-                  ExtAudio(file: entity.path, label: 'Downloaded Audio'),
+            if (entity is! File) continue;
+            final pathLower = entity.path.toLowerCase();
+            if (entity.path.toLowerCase() == videoFile.path.toLowerCase()) {
+              continue;
+            }
+            if (localAudios.isEmpty &&
+                pathLower.startsWith('$baseLower.audio') &&
+                audioExtensions.any((ext) => pathLower.endsWith(ext))) {
+              localAudios.add(
+                ExtAudio(file: entity.path, label: 'Downloaded Audio'),
+              );
+              continue;
+            }
+            if (subsExtensions.any((ext) => pathLower.endsWith(ext))) {
+              final subDotIdx = entity.path.lastIndexOf('.');
+              if (subDotIdx == -1) continue;
+              final subNameWithoutExt = entity.path.substring(0, subDotIdx);
+              if (subNameWithoutExt.toLowerCase().startsWith(baseLower)) {
+                String label = 'Local';
+                final suffix = subNameWithoutExt.substring(
+                  videoNameWithoutExt.length,
                 );
-                continue;
-              }
-              if (subsExtensions.any((ext) => pathLower.endsWith(ext))) {
-                final subDot = entity.path.lastIndexOf('.');
-                if (subDot == -1) continue;
-                final subNameWithoutExt = entity.path.substring(0, subDot);
-                if (subNameWithoutExt.toLowerCase().startsWith(baseLower)) {
-                  String label = 'Local';
-                  final suffix = subNameWithoutExt.substring(
-                    videoNameWithoutExt.length,
-                  );
-                  if (suffix.startsWith('.')) {
-                    label = suffix.substring(1).toUpperCase();
-                  } else if (suffix.isNotEmpty) {
-                    label = suffix.trim();
-                  }
-                  localSubtitles.add(
-                    ExtSubtitle(file: entity.path, label: label),
-                  );
+                if (suffix.startsWith('.')) {
+                  label = suffix.substring(1).toUpperCase();
+                } else if (suffix.isNotEmpty) {
+                  label = suffix.trim();
                 }
+                localSubtitles.add(ExtSubtitle(file: entity.path, label: label));
               }
             }
           }
@@ -863,21 +929,275 @@ class _VideoPlayerPageState extends State<VideoPlayerPage>
     return _ResolvedStream(currentUrl, contentType);
   }
 
-  Future<File?> _materializeDataUri(String dataUri) async {
-    final commaIdx = dataUri.indexOf(',');
-    if (commaIdx == -1) return null;
-    final header = dataUri.substring(5, commaIdx).toLowerCase();
-    final payload = dataUri.substring(commaIdx + 1);
-    final Uint8List bytes = header.contains(';base64')
-        ? base64Decode(payload)
-        : Uint8List.fromList(utf8.encode(Uri.decodeComponent(payload)));
-    final ext = header.contains('mpegurl') ? '.m3u8' : '.bin';
-    final tempDir = await getTemporaryDirectory();
-    final file = File(
-      '${tempDir.path}/zenbu_data_${DateTime.now().millisecondsSinceEpoch}$ext',
+  VideoFormat? _detectVideoFormat(
+    String resolvedUrl,
+    String originalUrl,
+    String? contentType,
+  ) {
+    final lowerUrl = resolvedUrl.toLowerCase();
+    final lowerOrigUrl = originalUrl.toLowerCase();
+    final lowerContentType = contentType?.toLowerCase() ?? '';
+    if (lowerUrl.startsWith('data:application/x-mpegurl') ||
+        lowerUrl.startsWith('data:application/vnd.apple.mpegurl') ||
+        lowerUrl.contains('mpegurl') ||
+        lowerUrl.contains('.m3u8') ||
+        lowerUrl.contains('/hls/') ||
+        lowerUrl.contains('type=m3u8') ||
+        lowerOrigUrl.startsWith('data:application/x-mpegurl') ||
+        lowerOrigUrl.startsWith('data:application/vnd.apple.mpegurl') ||
+        lowerOrigUrl.contains('mpegurl') ||
+        lowerOrigUrl.contains('.m3u8') ||
+        lowerOrigUrl.contains('/hls/') ||
+        lowerOrigUrl.contains('type=m3u8') ||
+        lowerContentType.contains('mpegurl') ||
+        lowerContentType.contains('m3u8')) {
+      return VideoFormat.hls;
+    }
+    if (lowerUrl.contains('.mpd') ||
+        lowerUrl.contains('/dash/') ||
+        lowerUrl.contains('type=mpd') ||
+        lowerOrigUrl.contains('.mpd') ||
+        lowerOrigUrl.contains('/dash/') ||
+        lowerOrigUrl.contains('type=mpd') ||
+        lowerContentType.contains('dash+xml')) {
+      return VideoFormat.dash;
+    }
+    return null;
+  }
+
+  Future<({bool isHls, String url})> _resolveAudioStreamFormat(
+    String url,
+    Map<String, String> headers,
+  ) async {
+    if (!url.startsWith('http://') && !url.startsWith('https://')) {
+      return (isHls: false, url: url);
+    }
+    if (_detectVideoFormat(url, url, null) == VideoFormat.hls) {
+      return (isHls: true, url: url);
+    }
+    final resolved = await _resolveRedirects(url, headers);
+    final isHls =
+        _detectVideoFormat(resolved.url, url, resolved.contentType) ==
+        VideoFormat.hls;
+    return (isHls: isHls, url: resolved.url);
+  }
+
+  Future<VideoPlayerController> _createAudioController(
+    ExtAudio audio,
+    Map<String, String> headers,
+  ) async {
+    final opts = VideoPlayerOptions(mixWithOthers: true);
+    final url = audio.file;
+    final isLocalFile =
+        url.startsWith('file://') ||
+        (!url.startsWith('http://') &&
+            !url.startsWith('https://') &&
+            File(url).existsSync());
+    if (isLocalFile) {
+      final path = url.startsWith('file://') ? Uri.parse(url).toFilePath() : url;
+      return VideoPlayerController.file(File(path), videoPlayerOptions: opts);
+    }
+
+    final resolved = await _resolveRedirects(url, headers);
+    final hint = _detectVideoFormat(resolved.url, url, resolved.contentType);
+    return VideoPlayerController.networkUrl(
+      Uri.parse(resolved.url),
+      httpHeaders: headers,
+      formatHint: hint,
+      videoPlayerOptions: opts,
     );
-    await file.writeAsBytes(bytes, flush: true);
-    return file;
+  }
+
+  String _formatExoAudioLabel(VideoAudioTrack track, int index) {
+    final parts = <String>[];
+    final label = track.label?.trim() ?? '';
+    final lang = track.language?.trim() ?? '';
+    if (label.isNotEmpty) {
+      parts.add(label);
+    } else if (lang.isNotEmpty && lang.toLowerCase() != 'und') {
+      parts.add(lang.toUpperCase());
+    } else {
+      parts.add('Track ${index + 1}');
+    }
+    if (lang.isNotEmpty &&
+        lang.toLowerCase() != 'und' &&
+        label.isNotEmpty &&
+        !label.toLowerCase().contains(lang.toLowerCase())) {
+      parts.add(lang.toUpperCase());
+    }
+    return parts.join(' • ');
+  }
+
+  Future<({List<PlayerAudioOption> options, PlayerAudioOption? selected})>
+  _readExoAudioOptions(
+    VideoPlayerController controller, {
+    required String offLabel,
+    List<ExtAudio> fallbackAudios = const [],
+  }) async {
+    final tracks = controller.isAudioTrackSupportAvailable()
+        ? await controller.getAudioTracks()
+        : <VideoAudioTrack>[];
+
+    if (tracks.isEmpty && fallbackAudios.isEmpty) {
+      return (options: const <PlayerAudioOption>[], selected: null);
+    }
+
+    if (tracks.isEmpty) {
+      final opts = <PlayerAudioOption>[
+        for (int i = 0; i < fallbackAudios.length; i++)
+          PlayerAudioOption(
+            id: 'hls_pending:$i',
+            label: fallbackAudios[i].label,
+          ),
+        PlayerAudioOption(id: 'off', label: offLabel, isOff: true),
+      ];
+      return (options: opts, selected: opts.first);
+    }
+
+    if (tracks.length == 1 && fallbackAudios.isEmpty) {
+      return (options: const <PlayerAudioOption>[], selected: null);
+    }
+
+    final opts = <PlayerAudioOption>[];
+    PlayerAudioOption? selected;
+    for (int i = 0; i < tracks.length; i++) {
+      final t = tracks[i];
+      final fallbackLabel = i < fallbackAudios.length
+          ? fallbackAudios[i].label
+          : null;
+      final label = (t.label?.trim().isNotEmpty ?? false)
+          ? _formatExoAudioLabel(t, i)
+          : (fallbackLabel ?? _formatExoAudioLabel(t, i));
+      final opt = PlayerAudioOption(id: t.id, label: label);
+      opts.add(opt);
+      if (t.isSelected) {
+        selected = opt;
+      }
+    }
+    opts.add(PlayerAudioOption(id: 'off', label: offLabel, isOff: true));
+    return (options: opts, selected: selected ?? opts.first);
+  }
+
+  Future<void> _refreshExoAudioOptions(
+    VideoPlayerController controller, {
+    List<ExtAudio> fallbackAudios = const [],
+  }) async {
+    try {
+      if (!mounted) return;
+      final offLabel = context.l10n.off;
+      final res = await _readExoAudioOptions(
+        controller,
+        offLabel: offLabel,
+        fallbackAudios: fallbackAudios,
+      );
+      if (!mounted || !identical(_videoPlayerController, controller)) return;
+      if (res.options.isNotEmpty) {
+        setState(() {
+          _audioOptions = res.options;
+          if (_selectedAudioOption == null ||
+              !_selectedAudioOption!.isOff) {
+            _selectedAudioOption = res.selected;
+          }
+        });
+      }
+    } catch (_) {}
+  }
+
+  Future<void> _onAudioTrackSelected(PlayerAudioOption option) async {
+    final videoCtrl = _videoPlayerController;
+    if (videoCtrl == null || !videoCtrl.value.isInitialized) return;
+
+    if (option.id.startsWith('hls_pending:')) {
+      await _refreshExoAudioOptions(
+        videoCtrl,
+        fallbackAudios: _selectedVideo?.audios ?? const [],
+      );
+      if (!mounted || !identical(_videoPlayerController, videoCtrl)) return;
+      final idx = int.tryParse(option.id.substring('hls_pending:'.length));
+      if (idx != null &&
+          idx >= 0 &&
+          idx < _audioOptions.length &&
+          !_audioOptions[idx].id.startsWith('hls_pending:')) {
+        await _onAudioTrackSelected(_audioOptions[idx]);
+      }
+      return;
+    }
+
+    if (_usesHlsMasterAudio || !option.id.startsWith('ext:')) {
+      if (option.isOff) {
+        await videoCtrl.setVolume(0.0);
+        if (_audioPlayerController != null) {
+          try {
+            await _audioPlayerController!.pause();
+            await _audioPlayerController!.setVolume(0.0);
+          } catch (_) {}
+        }
+      } else {
+        await videoCtrl.setVolume(1.0);
+        if (videoCtrl.isAudioTrackSupportAvailable()) {
+          await videoCtrl.selectAudioTrack(option.id);
+        }
+      }
+      if (mounted) {
+        setState(() => _selectedAudioOption = option);
+      }
+      return;
+    }
+
+    final idx = int.tryParse(option.id.substring('ext:'.length));
+    final audios = _selectedVideo?.audios ?? const <ExtAudio>[];
+    if (idx == null || idx < 0 || idx >= audios.length) return;
+
+    final token = ++_audioSwitchToken;
+    final selectedExtAudio = audios[idx];
+    final headers = Map<String, String>.from(_selectedVideo?.headers ?? {});
+    if (!headers.keys.any((k) => k.toLowerCase() == 'user-agent')) {
+      headers['User-Agent'] =
+          'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36';
+    }
+
+    VideoPlayerController? nextAudioCtrl;
+    try {
+      nextAudioCtrl = await _createAudioController(selectedExtAudio, headers);
+      await nextAudioCtrl.initialize();
+      if (!mounted ||
+          token != _audioSwitchToken ||
+          !identical(_videoPlayerController, videoCtrl)) {
+        await nextAudioCtrl.dispose();
+        return;
+      }
+
+      final targetPos = videoCtrl.value.position;
+      final audioDur = nextAudioCtrl.value.duration;
+      final clampedPos = (audioDur > Duration.zero && targetPos > audioDur)
+          ? audioDur
+          : targetPos;
+      if (clampedPos > Duration.zero) {
+        await nextAudioCtrl.seekTo(clampedPos);
+      }
+      await nextAudioCtrl.setPlaybackSpeed(_currentPlaybackSpeed);
+      await nextAudioCtrl.setVolume(1.0);
+      await videoCtrl.setVolume(0.0);
+
+      final oldAudioCtrl = _audioPlayerController;
+      if (mounted) {
+        setState(() {
+          _audioPlayerController = nextAudioCtrl;
+          _selectedAudioOption = option;
+        });
+      }
+      if (videoCtrl.value.isPlaying && !videoCtrl.value.isBuffering) {
+        await nextAudioCtrl.play();
+      }
+      try {
+        await oldAudioCtrl?.pause();
+        await oldAudioCtrl?.dispose();
+      } catch (_) {}
+    } catch (_) {
+      try {
+        await nextAudioCtrl?.dispose();
+      } catch (_) {}
+    }
   }
 
   Future<bool> _isLocalVideoFileValid(String filePath) async {
@@ -915,6 +1235,7 @@ class _VideoPlayerPageState extends State<VideoPlayerPage>
     final video = _selectedVideo;
     if (video == null) return;
     if (!mounted) return;
+    final offLabel = context.l10n.off;
 
     if (_autoRetryCount == 0) {
       setState(() {
@@ -923,39 +1244,69 @@ class _VideoPlayerPageState extends State<VideoPlayerPage>
       });
     }
 
-    Player? newPlayer;
-    VideoController? newVideoController;
-    final List<StreamSubscription<dynamic>> pendingSubs = [];
-    File? tempDataFile;
+    VideoPlayerController? newController;
+    VideoPlayerController? newAudioController;
+    ChewieController? newChewieController;
 
     try {
       _skipTimes = [];
       _activeSkipTimeNotifier.value = null;
 
       final headers = Map<String, String>.from(video.headers);
-      if (!headers.keys.any((k) => k.toLowerCase() == 'user-agent')) {
+      final hasUserAgent = headers.keys.any(
+        (k) => k.toLowerCase() == 'user-agent',
+      );
+      if (!hasUserAgent) {
         headers['User-Agent'] =
             'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36';
       }
 
       if (!mounted) return;
 
-      final bool isDataUri = video.url.startsWith('data:');
-      final bool isLocal =
-          !isDataUri &&
-          (video.url.startsWith('file://') || File(video.url).existsSync());
+      final resolvedResult = await _resolveRedirects(video.url, headers);
+      if (!mounted) return;
 
-      late final String playableUri;
-      if (isDataUri) {
-        tempDataFile = await _materializeDataUri(video.url);
-        if (tempDataFile == null) {
-          throw Exception('Invalid data URI stream.');
+      final resolvedUrl = resolvedResult.url;
+      final contentType = resolvedResult.contentType;
+      final formatHint = _detectVideoFormat(resolvedUrl, video.url, contentType);
+
+      final isLocal =
+          resolvedUrl.startsWith('file://') || File(resolvedUrl).existsSync();
+
+      final nonEmptyAudios = video.audios
+          .where((a) => a.file.trim().isNotEmpty)
+          .toList();
+      bool usingHlsMaster = false;
+      final List<({String url, String label})> hlsAudioTracks = [];
+
+      if (!isLocal &&
+          formatHint == VideoFormat.hls &&
+          nonEmptyAudios.isNotEmpty) {
+        bool allAudiosHls = true;
+        for (final aud in nonEmptyAudios) {
+          final probed = await _resolveAudioStreamFormat(aud.file, headers);
+          if (!mounted) return;
+          if (!probed.isHls) {
+            allAudiosHls = false;
+            break;
+          }
+          hlsAudioTracks.add((url: probed.url, label: aud.label));
         }
-        playableUri = tempDataFile.path;
-      } else if (isLocal) {
-        final filePath = video.url.startsWith('file://')
-            ? Uri.parse(video.url).toFilePath()
-            : video.url;
+        if (allAudiosHls && hlsAudioTracks.isNotEmpty) {
+          usingHlsMaster = true;
+        }
+      }
+
+      final bool usingSyncedAudio =
+          !usingHlsMaster && nonEmptyAudios.isNotEmpty;
+      final videoPlayerOptions = usingSyncedAudio
+          ? VideoPlayerOptions(mixWithOthers: true)
+          : null;
+
+      if (isLocal) {
+        final filePath = resolvedUrl.startsWith('file://')
+            ? Uri.parse(resolvedUrl).toFilePath()
+            : resolvedUrl;
         final isValid = await _isLocalVideoFileValid(filePath);
         if (!isValid) {
           if (!mounted) return;
@@ -965,9 +1316,45 @@ class _VideoPlayerPageState extends State<VideoPlayerPage>
           });
           return;
         }
-        playableUri = filePath;
+        newController = VideoPlayerController.file(
+          File(filePath),
+          videoPlayerOptions: videoPlayerOptions,
+        );
+      } else if (usingHlsMaster) {
+        final masterUrl = await HlsProxyService.instance.createMasterUrl(
+          videoPlaylistUrl: resolvedUrl,
+          headers: headers,
+          audioTracks: hlsAudioTracks,
+        );
+        if (!mounted) return;
+        newController = VideoPlayerController.networkUrl(
+          Uri.parse(masterUrl),
+          httpHeaders: headers,
+          formatHint: VideoFormat.hls,
+          videoPlayerOptions: videoPlayerOptions,
+        );
       } else {
-        playableUri = video.url;
+        newController = VideoPlayerController.networkUrl(
+          Uri.parse(resolvedUrl),
+          httpHeaders: headers,
+          formatHint: formatHint,
+          videoPlayerOptions: videoPlayerOptions,
+        );
+      }
+
+      try {
+        await newController.initialize();
+      } catch (e, stack) {
+        debugPrint('[VIDEO PLAYER INIT EXCEPTION] $e\n$stack');
+        newController.dispose();
+        newController = null;
+        if (!mounted) return;
+        _triggerAutoRetry();
+        return;
+      }
+      if (!mounted) {
+        newController.dispose();
+        return;
       }
 
       Duration targetPosition = _currentPosition;
@@ -984,88 +1371,71 @@ class _VideoPlayerPageState extends State<VideoPlayerPage>
           }
         }
       }
-      if (!mounted) return;
-
-      newPlayer = Player(configuration: const PlayerConfiguration());
-      newVideoController = await createMediaKitVideoController(newPlayer);
-
-      final readyCompleter = Completer<void>();
-      void maybeReady() {
-        if (readyCompleter.isCompleted || newPlayer == null) return;
-        final st = newPlayer.state;
-        final hasTracks =
-            st.tracks.video.any((t) => t.id != 'auto' && t.id != 'no') ||
-            st.tracks.audio.any((t) => t.id != 'auto' && t.id != 'no');
-        if (st.duration > Duration.zero ||
-            (st.width != null && st.width! > 0) ||
-            hasTracks) {
-          readyCompleter.complete();
-        }
-      }
-
-      pendingSubs.add(newPlayer.stream.duration.listen((_) => maybeReady()));
-      pendingSubs.add(newPlayer.stream.tracks.listen((_) => maybeReady()));
-      pendingSubs.add(newPlayer.stream.width.listen((_) => maybeReady()));
-
-      await newPlayer.open(
-        Media(
-          playableUri,
-          httpHeaders: (isLocal || isDataUri) ? null : headers,
-          start: targetPosition > Duration.zero ? targetPosition : null,
-        ),
-        play: false,
-      );
-
-      await readyCompleter.future.timeout(
-        const Duration(seconds: 20),
-        onTimeout: () {},
-      );
-      if (!mounted) {
-        for (final s in pendingSubs) {
-          unawaited(s.cancel());
-        }
-        unawaited(newPlayer.dispose());
-        if (tempDataFile != null && await tempDataFile.exists()) {
-          unawaited(tempDataFile.delete());
-        }
-        return;
-      }
-
-      if (video.audios.isNotEmpty) {
-        for (int i = video.audios.length - 1; i >= 0; i--) {
-          final aud = video.audios[i];
-          if (aud.file.isEmpty) continue;
-          try {
-            await newPlayer.setAudioTrack(
-              AudioTrack.uri(aud.file, title: aud.label, language: 'auto'),
-            );
-          } catch (_) {}
+      if (targetPosition > Duration.zero) {
+        await newController.seekTo(targetPosition);
+        if (!mounted) {
+          newController.dispose();
+          return;
         }
       }
 
       if (_currentPlaybackSpeed != 1.0) {
-        await newPlayer.setRate(_currentPlaybackSpeed);
+        await newController.setPlaybackSpeed(_currentPlaybackSpeed);
       }
 
-      for (final s in pendingSubs) {
-        await s.cancel();
+      List<PlayerAudioOption> nextAudioOptions = [];
+      PlayerAudioOption? nextSelectedAudio;
+
+      if (usingSyncedAudio) {
+        for (int i = 0; i < nonEmptyAudios.length; i++) {
+          nextAudioOptions.add(
+            PlayerAudioOption(id: 'ext:$i', label: nonEmptyAudios[i].label),
+          );
+        }
+        nextAudioOptions.add(
+          PlayerAudioOption(id: 'off', label: offLabel, isOff: true),
+        );
+
+        try {
+          newAudioController = await _createAudioController(
+            nonEmptyAudios.first,
+            headers,
+          );
+          await newAudioController.initialize();
+          if (!mounted) {
+            await newAudioController.dispose();
+            await newController.dispose();
+            return;
+          }
+          final audioDur = newAudioController.value.duration;
+          final clampedAudioPos =
+              (audioDur > Duration.zero && targetPosition > audioDur)
+              ? audioDur
+              : targetPosition;
+          if (clampedAudioPos > Duration.zero) {
+            await newAudioController.seekTo(clampedAudioPos);
+          }
+          if (_currentPlaybackSpeed != 1.0) {
+            await newAudioController.setPlaybackSpeed(_currentPlaybackSpeed);
+          }
+          await newController.setVolume(0.0);
+          nextSelectedAudio = nextAudioOptions.first;
+        } catch (_) {
+          try {
+            await newAudioController?.dispose();
+          } catch (_) {}
+          newAudioController = null;
+          await newController.setVolume(1.0);
+        }
+      } else {
+        final exoTracks = await _readExoAudioOptions(
+          newController,
+          offLabel: offLabel,
+          fallbackAudios: usingHlsMaster ? nonEmptyAudios : const [],
+        );
+        nextAudioOptions = exoTracks.options;
+        nextSelectedAudio = exoTracks.selected;
       }
-      pendingSubs.clear();
-
-      for (final oldSub in _playerSubs) {
-        await oldSub.cancel();
-      }
-      _playerSubs.clear();
-
-      final oldPlayer = _player;
-      final oldTempFile = _tempDataPlaylistFile;
-      _tempDataPlaylistFile = tempDataFile;
-      tempDataFile = null;
-
-      _player = newPlayer;
-      _videoController = newVideoController;
-
-      _bindPlayerStreams(newPlayer);
 
       if (video.subtitles.isNotEmpty) {
         final firstSub = video.subtitles.first;
@@ -1074,18 +1444,29 @@ class _VideoPlayerPageState extends State<VideoPlayerPage>
           orElse: () => firstSub,
         );
         await _loadSubtitle(matchedSub);
+        if (!mounted) {
+          await newAudioController?.dispose();
+          await newController.dispose();
+          return;
+        }
       } else {
         _selectedSubtitle = null;
         _activeSubtitleCtrl = null;
-        await newPlayer.setSubtitleTrack(SubtitleTrack.no());
       }
-
-      if (!mounted) return;
 
       bool loadedLocalSkip = false;
       if (isLocal) {
-        loadedLocalSkip = await _loadLocalSkipTimes(playableUri);
-        if (!mounted) return;
+        final filePath = resolvedUrl.startsWith('file://')
+            ? Uri.parse(resolvedUrl).toFilePath()
+            : (_currentEpisode.url.startsWith('file://')
+                  ? Uri.parse(_currentEpisode.url).toFilePath()
+                  : _currentEpisode.url);
+        loadedLocalSkip = await _loadLocalSkipTimes(filePath);
+        if (!mounted) {
+          await newAudioController?.dispose();
+          await newController.dispose();
+          return;
+        }
       }
 
       final malId = widget.malId;
@@ -1102,22 +1483,62 @@ class _VideoPlayerPageState extends State<VideoPlayerPage>
                 _currentEpisode.name,
               );
         if (epNum != null) {
-          final durationSec = newPlayer.state.duration.inSeconds;
+          final durationSec = newController.value.duration.inSeconds;
           await _fetchSkipTimes(malId, epNum, durationSec);
-          if (!mounted) return;
+          if (!mounted) {
+            await newAudioController?.dispose();
+            await newController.dispose();
+            return;
+          }
         }
       }
 
-      if (oldTempFile != null) {
-        unawaited(oldTempFile.delete().catchError((_) => oldTempFile));
+      newChewieController = ChewieController(
+        videoPlayerController: newController,
+        autoPlay: false,
+        looping: false,
+        showControls: false,
+        allowFullScreen: false,
+        allowMuting: false,
+        showOptions: false,
+        deviceOrientationsAfterFullScreen: [DeviceOrientation.portraitUp],
+      );
+
+      if (!mounted) {
+        await newAudioController?.dispose();
+        await newController.dispose();
+        newChewieController.dispose();
+        return;
       }
 
+      final oldVideoController = _videoPlayerController;
+      final oldAudioController = _audioPlayerController;
+      final oldChewieController = _chewieController;
+      oldVideoController?.removeListener(_onPlayerPositionChanged);
+      oldVideoController?.removeListener(_onPlaybackStateChanged);
+
+      newController.addListener(_onPlaybackStateChanged);
+      newController.addListener(_onPlayerPositionChanged);
+
+      if (!mounted) {
+        await newAudioController?.dispose();
+        await newController.dispose();
+        newChewieController.dispose();
+        return;
+      }
+
+      final createdVideoCtrl = newController;
+      final createdAudioCtrl = newAudioController;
+      final createdChewieCtrl = newChewieController;
       setState(() {
-        _isPlayerInitialized = true;
+        _videoPlayerController = createdVideoCtrl;
+        _audioPlayerController = createdAudioCtrl;
+        _chewieController = createdChewieCtrl;
+        _audioOptions = nextAudioOptions;
+        _selectedAudioOption = nextSelectedAudio;
+        _usesHlsMasterAudio = usingHlsMaster;
         _currentPosition = targetPosition;
-        _totalDuration = newPlayer!.state.duration;
-        _availableAudioTracks = newPlayer.state.tracks.audio;
-        _selectedAudioTrack = newPlayer.state.track.audio;
+        _totalDuration = createdVideoCtrl.value.duration;
         _isLoading = false;
         _showControls = true;
         _isAutoRetrying = false;
@@ -1129,35 +1550,52 @@ class _VideoPlayerPageState extends State<VideoPlayerPage>
         _lastIsPlaying = true;
       });
 
-      if (oldPlayer != null) {
-        try {
-          await oldPlayer.pause();
-        } catch (_) {}
-        unawaited(oldPlayer.dispose());
-      }
+      try {
+        oldAudioController?.pause();
+        oldVideoController?.pause();
+      } catch (_) {}
+      try {
+        oldChewieController?.dispose();
+      } catch (_) {}
+      try {
+        oldAudioController?.dispose();
+        oldVideoController?.dispose();
+      } catch (_) {}
 
-      final playerToStart = newPlayer;
       WidgetsBinding.instance.addPostFrameCallback((_) async {
-        if (!mounted || !identical(_player, playerToStart)) return;
+        if (!mounted || !identical(_videoPlayerController, createdVideoCtrl)) {
+          return;
+        }
         try {
-          await playerToStart.play();
+          await createdVideoCtrl.play();
+          if (createdAudioCtrl != null && createdAudioCtrl.value.isInitialized) {
+            await createdAudioCtrl.seekTo(createdVideoCtrl.value.position);
+            await createdAudioCtrl.play();
+          }
           WakelockPlus.enable();
           _pipChannel.invokeMethod('setVideoPlaying', {'isPlaying': true});
+          if (!usingSyncedAudio) {
+            Future.delayed(const Duration(milliseconds: 500), () {
+              if (mounted && identical(_videoPlayerController, createdVideoCtrl)) {
+                _refreshExoAudioOptions(
+                  createdVideoCtrl,
+                  fallbackAudios: usingHlsMaster ? nonEmptyAudios : const [],
+                );
+              }
+            });
+          }
         } catch (_) {}
       });
 
       _startControlsTimer();
-    } catch (e, stack) {
-      debugPrint('[VIDEO PLAYER INIT EXCEPTION] $e\n$stack');
-      for (final s in pendingSubs) {
-        unawaited(s.cancel());
-      }
-      if (newPlayer != null && !identical(_player, newPlayer)) {
-        unawaited(newPlayer.dispose());
-      }
-      if (tempDataFile != null) {
-        unawaited(tempDataFile.delete().catchError((_) => tempDataFile!));
-      }
+    } catch (e) {
+      try {
+        newChewieController?.dispose();
+      } catch (_) {}
+      try {
+        await newAudioController?.dispose();
+        await newController?.dispose();
+      } catch (_) {}
       if (!mounted) return;
       if (_wasPlaybackEstablished && _autoRetryCount < _maxAutoRetries) {
         _triggerAutoRetry();
@@ -1172,116 +1610,6 @@ class _VideoPlayerPageState extends State<VideoPlayerPage>
         });
       }
     }
-  }
-
-  void _bindPlayerStreams(Player player) {
-    _playerSubs.add(
-      player.stream.playing.listen((playing) {
-        if (!mounted || !identical(_player, player)) return;
-        _handlePlayingStateChanged(playing);
-      }),
-    );
-
-    _playerSubs.add(
-      player.stream.buffering.listen((buffering) {
-        if (!mounted || !identical(_player, player)) return;
-        if (_isBuffering != buffering) {
-          setState(() => _isBuffering = buffering);
-        }
-      }),
-    );
-
-    _playerSubs.add(
-      player.stream.duration.listen((dur) {
-        if (!mounted || !identical(_player, player)) return;
-        if (dur > Duration.zero && dur != _totalDuration) {
-          setState(() => _totalDuration = dur);
-        }
-      }),
-    );
-
-    _playerSubs.add(
-      player.stream.buffer.listen((buf) {
-        if (!mounted || !identical(_player, player)) return;
-        _bufferPosition = buf;
-      }),
-    );
-
-    _playerSubs.add(
-      player.stream.tracks.listen((tracks) {
-        if (!mounted || !identical(_player, player)) return;
-        setState(() {
-          _availableAudioTracks = tracks.audio;
-        });
-      }),
-    );
-
-    _playerSubs.add(
-      player.stream.track.listen((track) {
-        if (!mounted || !identical(_player, player)) return;
-        setState(() {
-          _selectedAudioTrack = track.audio;
-        });
-      }),
-    );
-
-    _playerSubs.add(
-      player.stream.position.listen((pos) {
-        if (!mounted || !identical(_player, player)) return;
-        _positionNotifier.value = pos;
-        if (pos > Duration.zero) {
-          _currentPosition = pos;
-        }
-        if (!_isDraggingSlider) {
-          setState(() {});
-        }
-        final currentPosSec = pos.inSeconds;
-        final totalDurSec = player.state.duration.inSeconds;
-        final now = DateTime.now();
-        if (_lastProgressSaveTime == null ||
-            now.difference(_lastProgressSaveTime!) >
-                const Duration(seconds: 5)) {
-          _lastProgressSaveTime = now;
-          _saveEpisodeProgress(currentPosSec, totalDurSec);
-        }
-
-        final currentSec = pos.inMilliseconds / 1000.0;
-        SkipTime? matchingSkip;
-        for (final skip in _skipTimes) {
-          if (currentSec >= skip.startTime && currentSec <= skip.endTime) {
-            matchingSkip = skip;
-            break;
-          }
-        }
-        if (matchingSkip != _activeSkipTimeNotifier.value) {
-          _activeSkipTimeNotifier.value = matchingSkip;
-        }
-      }),
-    );
-
-    _playerSubs.add(
-      player.stream.completed.listen((completed) {
-        if (!mounted || !identical(_player, player)) return;
-        if (completed) {
-          _handlePlayingStateChanged(false);
-        }
-      }),
-    );
-
-    _playerSubs.add(
-      player.stream.error.listen((err) {
-        if (!mounted || !identical(_player, player)) return;
-        final lower = err.toLowerCase();
-        if (lower.contains('failed to open') ||
-            lower.contains('http error 4') ||
-            lower.contains('http error 5') ||
-            lower.contains('server returned')) {
-          if (!_isAutoRetrying) {
-            _triggerAutoRetry();
-          }
-        }
-      }),
-    );
   }
 
   Future<String?> _fetchSubtitleBody(String url) async {
@@ -1404,27 +1732,10 @@ class _VideoPlayerPageState extends State<VideoPlayerPage>
       if (body == null) return;
 
       body = body.replaceAll('\uFEFF', '');
-      final trimmed = body.trimLeft();
-      if (trimmed.startsWith('[Script Info]') ||
-          sub.file.toLowerCase().contains('.ass') ||
-          sub.file.toLowerCase().contains('.ssa')) {
-        await _player?.setSubtitleTrack(
-          SubtitleTrack.data(body, title: sub.label),
-        );
-        if (mounted) {
-          setState(() {
-            _selectedSubtitle = sub;
-            _activeSubtitleCtrl = null;
-          });
-        }
-        return;
-      }
-
-      final format = trimmed.startsWith('WEBVTT')
+      final format = body.trimLeft().startsWith('WEBVTT')
           ? SubtitleFormat.webvtt
           : SubtitleFormat.srt;
       final ctrl = SubtitleController.string(body, format: format);
-      await _player?.setSubtitleTrack(SubtitleTrack.no());
 
       if (mounted) {
         setState(() {
@@ -1436,7 +1747,6 @@ class _VideoPlayerPageState extends State<VideoPlayerPage>
   }
 
   void _disableSubtitles() {
-    _player?.setSubtitleTrack(SubtitleTrack.no());
     setState(() {
       _selectedSubtitle = null;
       _activeSubtitleCtrl = null;
@@ -1444,20 +1754,13 @@ class _VideoPlayerPageState extends State<VideoPlayerPage>
   }
 
   void _setPlaybackSpeed(double speed) {
-    if (_player != null && _isPlayerInitialized) {
-      _player!.setRate(speed);
+    if (_videoPlayerController != null &&
+        _videoPlayerController!.value.isInitialized) {
+      _setSpeedAll(speed);
       setState(() {
         _currentPlaybackSpeed = speed;
       });
     }
-  }
-
-  List<AudioTrack> get _selectableAudioTracks {
-    final real = _availableAudioTracks
-        .where((t) => t.id != 'auto' && t.id != 'no')
-        .toList();
-    if (real.isEmpty) return const [];
-    return [...real, AudioTrack.no()];
   }
 
   void _showSettingsModal() {
@@ -1472,16 +1775,14 @@ class _VideoPlayerPageState extends State<VideoPlayerPage>
           videos: _videos,
           selectedVideo: _selectedVideo,
           onQualitySelected: (video) {
-            _currentPosition = _player?.state.position ?? Duration.zero;
+            _currentPosition =
+                _videoPlayerController?.value.position ?? Duration.zero;
             setState(() => _selectedVideo = video);
             _initializePlayer();
           },
-          audioTracks: _selectableAudioTracks,
-          selectedAudioTrack: _selectedAudioTrack,
-          onAudioTrackSelected: (track) {
-            _player?.setAudioTrack(track);
-            setState(() => _selectedAudioTrack = track);
-          },
+          audioTracks: _audioOptions,
+          selectedAudioTrack: _selectedAudioOption,
+          onAudioTrackSelected: _onAudioTrackSelected,
           subtitles: _allSubtitles,
           selectedSubtitle: _selectedSubtitle,
           onSubtitleSelected: (sub) {
@@ -1599,6 +1900,70 @@ class _VideoPlayerPageState extends State<VideoPlayerPage>
     } catch (_) {}
   }
 
+  void _onPlayerPositionChanged() {
+    final videoCtrl = _videoPlayerController;
+    if (videoCtrl == null) return;
+    if (videoCtrl.value.hasError) {
+      if (!_isAutoRetrying) {
+        _triggerAutoRetry();
+      }
+      return;
+    }
+    if (!videoCtrl.value.isInitialized) {
+      return;
+    }
+
+    if (!_isDraggingSlider) {
+      setState(() {});
+    }
+
+    final pos = videoCtrl.value.position;
+    if (pos > Duration.zero) {
+      _currentPosition = pos;
+    }
+
+    final audioCtrl = _audioPlayerController;
+    final now = DateTime.now();
+    if (!_isDraggingSlider &&
+        audioCtrl != null &&
+        audioCtrl.value.isInitialized &&
+        videoCtrl.value.isPlaying &&
+        !videoCtrl.value.isBuffering) {
+      if (_lastAudioSyncTime == null ||
+          now.difference(_lastAudioSyncTime!) >
+              const Duration(milliseconds: 350)) {
+        _lastAudioSyncTime = now;
+        final driftMs = (pos - audioCtrl.value.position).inMilliseconds.abs();
+        if (driftMs > 250) {
+          final audioDur = audioCtrl.value.duration;
+          if (audioDur <= Duration.zero || pos <= audioDur) {
+            unawaited(audioCtrl.seekTo(pos));
+          }
+        }
+      }
+    }
+
+    final currentPosSec = pos.inSeconds;
+    final totalDurSec = videoCtrl.value.duration.inSeconds;
+    if (_lastProgressSaveTime == null ||
+        now.difference(_lastProgressSaveTime!) > const Duration(seconds: 5)) {
+      _lastProgressSaveTime = now;
+      _saveEpisodeProgress(currentPosSec, totalDurSec);
+    }
+
+    final currentSec = pos.inMilliseconds / 1000.0;
+    SkipTime? matchingSkip;
+    for (final skip in _skipTimes) {
+      if (currentSec >= skip.startTime && currentSec <= skip.endTime) {
+        matchingSkip = skip;
+        break;
+      }
+    }
+    if (matchingSkip != _activeSkipTimeNotifier.value) {
+      _activeSkipTimeNotifier.value = matchingSkip;
+    }
+  }
+
   String _formatDuration(Duration duration) {
     String twoDigits(int n) => n.toString().padLeft(2, '0');
     final minutes = twoDigits(duration.inMinutes.remainder(60));
@@ -1621,7 +1986,14 @@ class _VideoPlayerPageState extends State<VideoPlayerPage>
       totalSec == 0 ? 1.0 : totalSec,
     );
 
-    final double bufferedSec = _bufferPosition.inSeconds.toDouble();
+    double bufferedSec = 0.0;
+    if (_videoPlayerController != null) {
+      for (final range in _videoPlayerController!.value.buffered) {
+        bufferedSec = bufferedSec > range.end.inSeconds.toDouble()
+            ? bufferedSec
+            : range.end.inSeconds.toDouble();
+      }
+    }
 
     final double played = totalSec > 0 ? currentSec / totalSec : 0.0;
     final double buffered = totalSec > 0
@@ -1664,7 +2036,7 @@ class _VideoPlayerPageState extends State<VideoPlayerPage>
       onTapDown: (details) {
         final fraction = fractionFromGlobalX(details.globalPosition.dx);
         final targetSec = (fraction * totalSec).toInt();
-        _player?.seek(Duration(seconds: targetSec));
+        _seekAll(Duration(seconds: targetSec));
         _startControlsTimer();
       },
       onHorizontalDragStart: (details) {
@@ -1677,7 +2049,7 @@ class _VideoPlayerPageState extends State<VideoPlayerPage>
         });
       },
       onHorizontalDragEnd: (_) {
-        _player?.seek(Duration(seconds: _sliderDragValue.toInt()));
+        _seekAll(Duration(seconds: _sliderDragValue.toInt()));
         setState(() => _isDraggingSlider = false);
         _startControlsTimer();
       },
@@ -1688,106 +2060,105 @@ class _VideoPlayerPageState extends State<VideoPlayerPage>
   final GlobalKey _seekBarKey = GlobalKey();
 
   Widget _buildVideoDisplay() {
-    if (_player == null || !_isPlayerInitialized || _videoController == null) {
+    if (_videoPlayerController == null ||
+        !_videoPlayerController!.value.isInitialized ||
+        _chewieController == null) {
       return const SizedBox.shrink();
     }
 
-    final BoxFit boxFit = switch (_zoomMode) {
-      VideoZoomMode.fill => BoxFit.cover,
-      VideoZoomMode.stretch => BoxFit.fill,
-      VideoZoomMode.fit => BoxFit.contain,
-    };
+    final size = _videoPlayerController!.value.size;
+    final double videoWidth = size.width > 0 ? size.width : 16.0;
+    final double videoHeight = size.height > 0 ? size.height : 9.0;
 
-    return SizedBox.expand(
-      child: Video(
-        key: ValueKey(_videoController),
-        controller: _videoController!,
-        controls: NoVideoControls,
-        wakelock: false,
-        pauseUponEnteringBackgroundMode: false,
-        fit: boxFit,
-        subtitleViewConfiguration: const SubtitleViewConfiguration(
-          visible: false,
-        ),
-      ),
-    );
-  }
-
-  String _formatMpvSubtitleLines(List<String> lines) {
-    final cleaned = <String>[];
-    for (final line in lines) {
-      final sanitized = line
-          .replaceAll(RegExp(r'\{\\[^}]*\}'), '')
-          .replaceAll(r'\N', '\n')
-          .replaceAll(r'\n', '\n')
-          .replaceAll(r'\h', ' ')
-          .trim();
-      if (sanitized.isNotEmpty) {
-        cleaned.add(sanitized);
-      }
-    }
-    return cleaned.join('\n');
-  }
-
-  Widget _buildStyledSubtitleText(String text, {required bool isPip}) {
-    if (text.isEmpty) return const SizedBox.shrink();
-
-    if (isPip) {
-      return LayoutBuilder(
-        builder: (context, constraints) {
-          final width = constraints.maxWidth;
-          final targetFontSize =
-              (width * 0.045 * (_subtitleConfig.effectiveFontSize / 20.0))
-                  .clamp(8.5, 13.0);
-          final scale = targetFontSize / _subtitleConfig.effectiveFontSize;
-
-          return ConstrainedBox(
-            constraints: BoxConstraints(
-              maxHeight: constraints.maxHeight * 0.45,
-            ),
-            child: FittedBox(
-              fit: BoxFit.scaleDown,
-              alignment: Alignment.bottomCenter,
-              child: CustomSubtitleView(
-                text: text,
-                config: _subtitleConfig,
-                scale: scale,
+    switch (_zoomMode) {
+      case VideoZoomMode.fill:
+        return SizedBox.expand(
+          child: FittedBox(
+            fit: BoxFit.cover,
+            child: SizedBox(
+              width: videoWidth,
+              height: videoHeight,
+              child: Chewie(
+                key: ValueKey(_chewieController),
+                controller: _chewieController!,
               ),
             ),
-          );
-        },
-      );
+          ),
+        );
+      case VideoZoomMode.stretch:
+        return SizedBox.expand(
+          child: FittedBox(
+            fit: BoxFit.fill,
+            child: SizedBox(
+              width: videoWidth,
+              height: videoHeight,
+              child: Chewie(
+                key: ValueKey(_chewieController),
+                controller: _chewieController!,
+              ),
+            ),
+          ),
+        );
+      case VideoZoomMode.fit:
+        return Center(
+          child: AspectRatio(
+            aspectRatio: _videoPlayerController!.value.aspectRatio,
+            child: Chewie(
+              key: ValueKey(_chewieController),
+              controller: _chewieController!,
+            ),
+          ),
+        );
     }
-
-    return CustomSubtitleView(text: text, config: _subtitleConfig);
   }
 
   Widget _buildSubtitleOverlay({bool isPip = false}) {
-    final player = _player;
-    if (player == null || !_isPlayerInitialized) {
+    if (_activeSubtitleCtrl == null ||
+        _videoPlayerController == null ||
+        !_videoPlayerController!.value.isInitialized) {
       return const SizedBox.shrink();
     }
 
-    final ctrl = _activeSubtitleCtrl;
-    final Widget subtitleWidget = ctrl != null
-        ? ValueListenableBuilder<Duration>(
-            valueListenable: _positionNotifier,
-            builder: (context, pos, child) {
-              final text = ctrl.textFromMilliseconds(
-                pos.inMilliseconds,
-                ctrl.subtitles,
+    final subtitleWidget = ValueListenableBuilder<VideoPlayerValue>(
+      valueListenable: _videoPlayerController!,
+      builder: (context, value, child) {
+        final posMs = value.position.inMilliseconds;
+        final text = _activeSubtitleCtrl!.textFromMilliseconds(
+          posMs,
+          _activeSubtitleCtrl!.subtitles,
+        );
+        if (text.isEmpty) return const SizedBox.shrink();
+
+        if (isPip) {
+          return LayoutBuilder(
+            builder: (context, constraints) {
+              final width = constraints.maxWidth;
+              final targetFontSize =
+                  (width * 0.045 * (_subtitleConfig.effectiveFontSize / 20.0))
+                      .clamp(8.5, 13.0);
+              final scale = targetFontSize / _subtitleConfig.effectiveFontSize;
+
+              return ConstrainedBox(
+                constraints: BoxConstraints(
+                  maxHeight: constraints.maxHeight * 0.45,
+                ),
+                child: FittedBox(
+                  fit: BoxFit.scaleDown,
+                  alignment: Alignment.bottomCenter,
+                  child: CustomSubtitleView(
+                    text: text,
+                    config: _subtitleConfig,
+                    scale: scale,
+                  ),
+                ),
               );
-              return _buildStyledSubtitleText(text, isPip: isPip);
-            },
-          )
-        : StreamBuilder<List<String>>(
-            initialData: player.state.subtitle,
-            stream: player.stream.subtitle,
-            builder: (context, snapshot) {
-              final text = _formatMpvSubtitleLines(snapshot.data ?? const []);
-              return _buildStyledSubtitleText(text, isPip: isPip);
             },
           );
+        }
+
+        return CustomSubtitleView(text: text, config: _subtitleConfig);
+      },
+    );
 
     if (isPip) {
       return Positioned(
@@ -1813,7 +2184,9 @@ class _VideoPlayerPageState extends State<VideoPlayerPage>
     final primaryColor = Theme.of(context).colorScheme.primary;
 
     final bool isPlayerInitialized =
-        _player != null && _isPlayerInitialized && _videoController != null;
+        _videoPlayerController != null &&
+        _videoPlayerController!.value.isInitialized &&
+        _chewieController != null;
     final bool isPlayerReady = isPlayerInitialized && !_isAutoRetrying;
 
     if (!isPlayerReady && _errorMessage != null) {
@@ -1821,15 +2194,15 @@ class _VideoPlayerPageState extends State<VideoPlayerPage>
     }
 
     final totalDuration = isPlayerReady
-        ? (_player!.state.duration > Duration.zero
-              ? _player!.state.duration
-              : _totalDuration)
+        ? _videoPlayerController!.value.duration
         : (_totalDuration != Duration.zero ? _totalDuration : Duration.zero);
-    final isBuffering = _isAutoRetrying || (isPlayerReady && _isBuffering);
+    final isBuffering =
+        _isAutoRetrying ||
+        (isPlayerReady && _videoPlayerController!.value.isBuffering);
     final currentPosition = isPlayerReady
         ? (_isDraggingSlider
               ? Duration(seconds: _sliderDragValue.toInt())
-              : _player!.state.position)
+              : _videoPlayerController!.value.position)
         : _currentPosition;
 
     return Stack(
@@ -1966,7 +2339,9 @@ class _VideoPlayerPageState extends State<VideoPlayerPage>
           animeTitle: widget.animeTitle,
           episodeName: _currentEpisode.name,
           hasNextEpisode: _nextEpisode != null,
-          isPlaying: isPlayerReady && _isPlaying,
+          isPlaying:
+              isPlayerReady &&
+              (_videoPlayerController?.value.isPlaying ?? false),
           currentPositionText: _formatDuration(currentPosition),
           totalDurationText: _formatDuration(totalDuration),
           seekBar: _buildSeekBar(
@@ -1993,13 +2368,13 @@ class _VideoPlayerPageState extends State<VideoPlayerPage>
           onPipPressed: _enterPipMode,
           onPlayPausePressed: () async {
             _startControlsTimer();
-            final player = _player;
-            if (player != null && _isPlayerInitialized) {
-              if (_isPlaying) {
-                await player.pause();
+            final ctrl = _videoPlayerController;
+            if (ctrl != null && ctrl.value.isInitialized) {
+              if (ctrl.value.isPlaying) {
+                await _pauseAll();
                 await WakelockPlus.disable();
               } else {
-                await player.play();
+                await _playAll();
                 await WakelockPlus.enable();
               }
               if (mounted) setState(() {});
@@ -2038,8 +2413,11 @@ class _VideoPlayerPageState extends State<VideoPlayerPage>
                 return const SizedBox.shrink();
               }
 
-              final double currentSec = _player != null && _isPlayerInitialized
-                  ? _player!.state.position.inMilliseconds / 1000.0
+              final double currentSec =
+                  _videoPlayerController != null &&
+                      _videoPlayerController!.value.isInitialized
+                  ? _videoPlayerController!.value.position.inMilliseconds /
+                        1000.0
                   : 0.0;
               final bool isWithinFirst10Sec =
                   (currentSec - activeSkip.startTime) <= 10.0;
@@ -2065,9 +2443,7 @@ class _VideoPlayerPageState extends State<VideoPlayerPage>
                     ),
                     onPressed: () {
                       _startControlsTimer();
-                      _player?.seek(
-                        Duration(seconds: activeSkip.endTime.toInt()),
-                      );
+                      _seekAll(Duration(seconds: activeSkip.endTime.toInt()));
                     },
                     icon: const Icon(Icons.skip_next),
                     label: Text(
@@ -2092,7 +2468,9 @@ class _VideoPlayerPageState extends State<VideoPlayerPage>
   @override
   Widget build(BuildContext context) {
     if (_isInPip) {
-      if (_player != null && _isPlayerInitialized && _videoController != null) {
+      if (_videoPlayerController != null &&
+          _videoPlayerController!.value.isInitialized &&
+          _chewieController != null) {
         return Scaffold(
           backgroundColor: Colors.black,
           body: Stack(

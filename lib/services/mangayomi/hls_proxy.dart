@@ -129,6 +129,46 @@ class HlsProxyService {
     return _buildUrl(server, token, upstream, HlsProxyResourceType.playlist);
   }
 
+  /// Creates a local loopback master HLS playlist URL that combines a video
+  /// HLS stream with one or more external HLS audio streams for ExoPlayer.
+  Future<String> createMasterUrl({
+    required String videoPlaylistUrl,
+    required Map<String, String> headers,
+    required List<({String url, String label})> audioTracks,
+  }) async {
+    final videoUri = _validatedUpstream(videoPlaylistUrl);
+    final validatedAudios = <({Uri uri, String label})>[];
+    for (final track in audioTracks) {
+      if (track.url.trim().isEmpty) continue;
+      validatedAudios.add((
+        uri: _validatedUpstream(track.url),
+        label: track.label.trim().isEmpty ? 'Audio' : track.label.trim(),
+      ));
+    }
+
+    final server = await _ensureServer();
+    _removeExpiredSessions();
+
+    while (_sessions.length >= _maxSessions) {
+      _sessions.remove(_sessions.entries.first.key);
+    }
+
+    final token = _createToken();
+    _sessions[token] = _HlsProxySession(
+      Map.unmodifiable(headers),
+      masterConfig: _HlsMasterConfig(
+        videoUri: videoUri,
+        audios: validatedAudios,
+      ),
+    );
+    return Uri(
+      scheme: 'http',
+      host: InternetAddress.loopbackIPv4.address,
+      port: server.port,
+      pathSegments: [token, 'master.m3u8'],
+    ).toString();
+  }
+
   Future<void> stop() async {
     final server = _server;
     _server = null;
@@ -181,14 +221,32 @@ class HlsProxyService {
 
     final token = segments.first;
     final session = _sessions[token];
-    final encodedUrl = request.uri.queryParameters['url'];
-    if (session == null || encodedUrl == null) {
+    if (session == null) {
       request.response.statusCode = HttpStatus.notFound;
       await request.response.close();
       return;
     }
 
     session.touch();
+
+    if (segments.length >= 2 &&
+        segments[1] == 'master.m3u8' &&
+        session.masterConfig != null) {
+      await _serveVirtualMasterPlaylist(
+        request.response,
+        token,
+        session,
+        session.masterConfig!,
+      );
+      return;
+    }
+
+    final encodedUrl = request.uri.queryParameters['url'];
+    if (encodedUrl == null) {
+      request.response.statusCode = HttpStatus.notFound;
+      await request.response.close();
+      return;
+    }
 
     final Uri upstreamUri;
     try {
@@ -205,13 +263,12 @@ class HlsProxyService {
         segments[1] == _fileNameFor(HlsProxyResourceType.playlist);
 
     final upstreamRequest = http.Request('GET', upstreamUri);
-    _copyRequestHeaders(session.headers, upstreamRequest.headers);
-
     final clientHeaders = <String, String>{};
     request.headers.forEach((name, values) {
       if (values.isNotEmpty) clientHeaders[name] = values.last;
     });
     _copyRequestHeaders(clientHeaders, upstreamRequest.headers);
+    _copyRequestHeaders(session.headers, upstreamRequest.headers);
 
     try {
       final upstreamResponse = await _client.send(upstreamRequest);
@@ -224,9 +281,10 @@ class HlsProxyService {
           _maxPlaylistBytes,
         );
         final playlistText = utf8.decode(bodyBytes, allowMalformed: true);
+        final effectiveUri = upstreamResponse.request?.url ?? upstreamUri;
         final rewritten = rewriteHlsPlaylist(
           playlistText,
-          upstreamUri,
+          effectiveUri,
           (upstream, type) => _buildUrl(_server!, token, upstream, type),
         );
         final output = utf8.encode(rewritten);
@@ -258,6 +316,172 @@ class HlsProxyService {
     } on SocketException {
       await _sendBadGateway(request.response);
     }
+  }
+
+  Future<void> _serveVirtualMasterPlaylist(
+    HttpResponse response,
+    String token,
+    _HlsProxySession session,
+    _HlsMasterConfig config,
+  ) async {
+    try {
+      bool upstreamIsMaster = false;
+      String? upstreamBody;
+      Uri effectiveVideoUri = config.videoUri;
+
+      final probeReq = http.Request('GET', config.videoUri);
+      _copyRequestHeaders(session.headers, probeReq.headers);
+      final probeRes = await _client.send(probeReq);
+      if (probeRes.statusCode >= 200 && probeRes.statusCode < 300) {
+        final bytes = await _readLimited(probeRes.stream, _maxPlaylistBytes);
+        final text = utf8.decode(bytes, allowMalformed: true);
+        effectiveVideoUri = probeRes.request?.url ?? config.videoUri;
+        if (text.contains('#EXT-X-STREAM-INF')) {
+          upstreamIsMaster = true;
+          upstreamBody = text;
+        }
+      } else {
+        await probeRes.stream.drain<void>();
+      }
+
+      final String masterText;
+      if (upstreamIsMaster && upstreamBody != null) {
+        masterText = _injectAudioIntoMaster(
+          upstreamBody,
+          effectiveVideoUri,
+          token,
+          config.audios,
+        );
+      } else {
+        masterText = _synthesizeMasterPlaylist(
+          effectiveVideoUri,
+          token,
+          config.audios,
+        );
+      }
+
+      final output = utf8.encode(masterText);
+      response.statusCode = HttpStatus.ok;
+      response.headers
+        ..removeAll(HttpHeaders.contentEncodingHeader)
+        ..contentType = ContentType(
+          'application',
+          'vnd.apple.mpegurl',
+          charset: 'utf-8',
+        )
+        ..contentLength = output.length;
+      response.add(output);
+      await response.close();
+    } on FormatException {
+      await _sendBadGateway(response);
+    } on StateError {
+      await _sendBadGateway(response);
+    } on http.ClientException {
+      await _sendBadGateway(response);
+    } on SocketException {
+      await _sendBadGateway(response);
+    }
+  }
+
+  String _synthesizeMasterPlaylist(
+    Uri videoUri,
+    String token,
+    List<({Uri uri, String label})> audios,
+  ) {
+    final buf = StringBuffer()
+      ..writeln('#EXTM3U')
+      ..writeln('#EXT-X-VERSION:6')
+      ..writeln('#EXT-X-INDEPENDENT-SEGMENTS');
+
+    const groupId = 'zenbu_audio';
+    for (int i = 0; i < audios.length; i++) {
+      final aud = audios[i];
+      final proxiedAudio = _buildUrl(
+        _server!,
+        token,
+        aud.uri,
+        HlsProxyResourceType.playlist,
+      );
+      final safeName = aud.label.replaceAll('"', "'");
+      final isDefault = i == 0 ? 'YES' : 'NO';
+      buf.writeln(
+        '#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="$groupId",NAME="$safeName",DEFAULT=$isDefault,AUTOSELECT=YES,URI="$proxiedAudio"',
+      );
+    }
+
+    final proxiedVideo = _buildUrl(
+      _server!,
+      token,
+      videoUri,
+      HlsProxyResourceType.playlist,
+    );
+    if (audios.isNotEmpty) {
+      buf.writeln('#EXT-X-STREAM-INF:BANDWIDTH=5000000,AUDIO="$groupId"');
+    } else {
+      buf.writeln('#EXT-X-STREAM-INF:BANDWIDTH=5000000');
+    }
+    buf.writeln(proxiedVideo);
+    return buf.toString();
+  }
+
+  String _injectAudioIntoMaster(
+    String rawMaster,
+    Uri videoUri,
+    String token,
+    List<({Uri uri, String label})> audios,
+  ) {
+    final rewritten = rewriteHlsPlaylist(
+      rawMaster,
+      videoUri,
+      (upstream, type) => _buildUrl(_server!, token, upstream, type),
+    );
+    if (audios.isEmpty) return rewritten;
+
+    final existingGroupMatch = RegExp(
+      r'AUDIO="([^"]+)"',
+    ).firstMatch(rewritten);
+    final groupId = existingGroupMatch?.group(1) ?? 'zenbu_audio';
+    final hasExistingDefaultAudio =
+        rewritten.contains('#EXT-X-MEDIA:') &&
+        rewritten.contains('TYPE=AUDIO') &&
+        rewritten.contains('DEFAULT=YES');
+
+    final mediaLines = <String>[];
+    for (int i = 0; i < audios.length; i++) {
+      final aud = audios[i];
+      final proxiedAudio = _buildUrl(
+        _server!,
+        token,
+        aud.uri,
+        HlsProxyResourceType.playlist,
+      );
+      final safeName = aud.label.replaceAll('"', "'");
+      final isDefault = (!hasExistingDefaultAudio && i == 0) ? 'YES' : 'NO';
+      mediaLines.add(
+        '#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="$groupId",NAME="$safeName",DEFAULT=$isDefault,AUTOSELECT=YES,URI="$proxiedAudio"',
+      );
+    }
+
+    final lines = const LineSplitter().convert(rewritten);
+    final out = <String>[];
+    bool insertedMedia = false;
+    for (final line in lines) {
+      if (!insertedMedia && line.trim().startsWith('#EXTM3U')) {
+        out.add(line);
+        out.addAll(mediaLines);
+        insertedMedia = true;
+        continue;
+      }
+      if (line.startsWith('#EXT-X-STREAM-INF:') && !line.contains('AUDIO=')) {
+        out.add('$line,AUDIO="$groupId"');
+        continue;
+      }
+      out.add(line);
+    }
+    if (!insertedMedia) {
+      return '${mediaLines.join('\n')}\n$rewritten';
+    }
+    return '${out.join('\n')}\n';
   }
 
   String _buildUrl(
@@ -363,10 +587,19 @@ class HlsProxyService {
   }
 }
 
+class _HlsMasterConfig {
+  const _HlsMasterConfig({required this.videoUri, required this.audios});
+
+  final Uri videoUri;
+  final List<({Uri uri, String label})> audios;
+}
+
 class _HlsProxySession {
-  _HlsProxySession(this.headers) : _lastUsed = DateTime.now();
+  _HlsProxySession(this.headers, {this.masterConfig})
+    : _lastUsed = DateTime.now();
 
   final Map<String, String> headers;
+  final _HlsMasterConfig? masterConfig;
   DateTime _lastUsed;
 
   bool get isExpired =>
